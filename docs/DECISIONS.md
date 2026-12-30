@@ -790,6 +790,7 @@ Execution ownership and gates:
   - `test_engine.py` for engine/auth/backend/heuristics/runtime unit behavior.
   - `test_view_modules.py` for request/runtime helper module unit tests.
 - Keep backwards-compatible test target imports via `tutor/tests/__init__.py` so `tutor.tests.HelperChatAuthTests` remains valid.
+- Use unittest discovery for `tutor.tests` so the CI label runs every test module, not just the compatibility imports.
 
 **Why this remains active:**
 - Reduces single-file test gravity and makes targeted test runs/reviews cheaper.

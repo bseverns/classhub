@@ -35,3 +35,8 @@ __all__ = [
     "HelperSiteModeTests",
     "RuntimeEngineTests",
 ]
+
+
+def load_tests(loader, tests, pattern):
+    # The aliases above support targeted labels, not an exhaustive test list.
+    return loader.discover(__name__, pattern=pattern or "test*.py")
