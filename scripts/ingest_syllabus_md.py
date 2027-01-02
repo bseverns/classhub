@@ -21,6 +21,7 @@ from xml.etree import ElementTree as ET
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services" / "classhub"))
+from hub.services.coursepack_paths import course_path, rooted_path
 from hub.services.coursepack_publication import publish_standalone, staging_root
 from hub.services.syllabus_ingest_contracts import COURSE_SLUG_RE
 
@@ -845,13 +846,13 @@ def _write_course(
     if not COURSE_SLUG_RE.fullmatch(slug):
         raise ValueError("Invalid course slug.")
     with staging_root(COURSES_ROOT) as stage:
-        course_dir = stage / slug
+        course_dir = stage / "candidate"
         lessons_dir = course_dir / "lessons"
         lessons_dir.mkdir(parents=True, exist_ok=True)
 
         for session in sessions:
             payload = _build_lesson_payload(slug, session, duration)
-            (lessons_dir / payload["filename"]).write_text(
+            rooted_path(lessons_dir, payload["filename"]).write_text(
                 payload["front_matter"] + payload["body"],
                 encoding="utf-8",
             )
@@ -947,10 +948,10 @@ def main() -> int:
 
     try:
         _validate_final_lesson_slugs(sessions)
+        course_dir = course_path(COURSES_ROOT, args.slug)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
 
-    course_dir = COURSES_ROOT / args.slug
     if course_dir.exists() and any(course_dir.iterdir()) and not args.force:
         raise SystemExit(f"Course folder already exists: {course_dir} (use --force only to reuse identical content)")
 

@@ -17,9 +17,9 @@ from django.conf import settings
 from django.core.files import File
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError, transaction
-from django.utils._os import safe_join
 
 from hub.models import Class, LessonAsset, LessonAssetFolder, Material, Module, Organization
+from hub.services.coursepack_paths import course_path, rooted_path
 from hub.services.coursepack_publication import check_publication, publication_lock, staging_root
 from hub.services.coursepack_protection import locked_replacement_impact
 from hub.services.coursepack_validation import read_lesson_front_matter, validate_coursepack
@@ -68,7 +68,7 @@ def _load_manifest(course_slug: str) -> dict:
     if not COURSE_SLUG_RE.fullmatch(str(course_slug or "")):
         raise CoursepackImportError("Course slug can use lowercase letters, numbers, underscores, and dashes.")
     try:
-        manifest, _ = validate_coursepack(courses_dir() / course_slug, course_slug)
+        manifest, _ = validate_coursepack(course_path(courses_dir(), course_slug), course_slug)
         return manifest
     except ValueError as exc:
         raise CoursepackImportError(str(exc)) from exc
@@ -118,18 +118,11 @@ def _normalize_support_image_paths(raw_value) -> list[str]:
 
 
 def _safe_course_file(course_dir: Path, rel_path: str) -> Path | None:
-    course_dir = course_dir.resolve()
-    rel = str(rel_path or "").strip()
-    if not rel:
-        return None
     try:
-        joined = safe_join(str(course_dir), rel)
-    except Exception:
+        candidate = rooted_path(course_dir, rel_path)
+    except ValueError:
         return None
-    candidate = Path(joined).resolve()
-    if not candidate.is_relative_to(course_dir):
-        return None
-    if not candidate.exists() or not candidate.is_file():
+    if not candidate.is_file():
         return None
     if candidate.suffix.lower() not in _SUPPORT_IMAGE_EXTENSIONS:
         return None
@@ -228,7 +221,7 @@ def _publish_to_class(slug, candidate, overwrite, class_options):
         with publication_lock(root), ExitStack() as rollback:
             if candidate is None:
                 manifest = _load_manifest(slug)
-                destination = root / slug
+                destination = course_path(root, slug)
             else:
                 manifest, destination = check_publication(candidate, root, slug, overwrite)
             if not transaction.get_autocommit() and not transaction.get_connection().in_atomic_block:
@@ -423,7 +416,7 @@ def _import_class_rows(
         course_slug=course_slug,
         course_title=(manifest.get("title") or course_slug).strip(),
         classroom=classroom,
-        course_dir=courses_dir() / course_slug,
+        course_dir=course_path(courses_dir(), course_slug),
         created_modules=created_modules,
         created_materials=created_materials,
         created_assets=created_assets,
@@ -491,7 +484,7 @@ def _safe_extract_coursepack_zip(*, source_bytes: bytes, stage: Path) -> tuple[s
             manifest_root = _find_manifest_root(infos)
             manifest = _load_manifest_from_zip(archive, manifest_root)
             course_slug = str(manifest.get("slug") or "").strip()
-            tmp_dir = stage / course_slug
+            tmp_dir = stage / "candidate"
             tmp_dir.mkdir()
             extracted_files = 0
             for info in infos:
@@ -505,11 +498,9 @@ def _safe_extract_coursepack_zip(*, source_bytes: bytes, stage: Path) -> tuple[s
                 if rel_path.name == "":
                     continue
                 try:
-                    target = Path(safe_join(str(tmp_dir), str(rel_path))).resolve()
-                except Exception as exc:
+                    target = rooted_path(tmp_dir, str(rel_path))
+                except ValueError as exc:
                     raise CoursepackImportError("Coursepack ZIP contains an unsafe file path.") from exc
-                if not target.is_relative_to(tmp_dir):
-                    raise CoursepackImportError("Coursepack ZIP contains an unsafe file path.")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(info, "r") as source, target.open("xb") as output:
                     shutil.copyfileobj(source, output)

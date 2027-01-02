@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 
-from django.utils._os import safe_join
+from .coursepack_paths import rooted_path
 
 from .syllabus_ingest_contracts import (
     IMAGE_EXTENSIONS,
@@ -85,13 +85,9 @@ def _safe_child_path(base_dir: Path, child_name: str, *, error_message: str) -> 
     if "/" in token or "\\" in token or "\x00" in token:
         raise SyllabusIngestError(error_message)
     try:
-        joined = safe_join(str(base_dir), token)
-    except Exception as exc:
+        return rooted_path(base_dir, token)
+    except ValueError as exc:
         raise SyllabusIngestError(error_message) from exc
-    candidate = Path(joined).resolve()
-    if not candidate.is_relative_to(base_dir):
-        raise SyllabusIngestError(error_message)
-    return candidate
 
 
 def _safe_lesson_filename(filename: str) -> str:

@@ -473,7 +473,7 @@ def _write_course(
         raise SyllabusIngestError("Course slug can use lowercase letters, numbers, underscores, and dashes.")
     root_resolved = Path(root_dir).resolve()
     with staging_root(root_resolved) as stage:
-        tmp_dir = stage / safe_slug
+        tmp_dir = stage / "candidate"
         lessons_dir = _safe_child_path(
             tmp_dir,
             "lessons",

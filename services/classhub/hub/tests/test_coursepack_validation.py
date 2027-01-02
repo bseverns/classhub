@@ -54,6 +54,17 @@ class CoursepackValidationTests(SimpleTestCase):
                 with self.assertRaisesRegex(CoursepackImportError, diagnostic):
                     _load_manifest("studio")
 
+    def test_links_may_reference_parent_assets_but_manifest_files_must_be_direct(self):
+        asset = self.pack / "diagram.png"
+        asset.write_bytes(b"diagram")
+        self.write(body="![Diagram](../diagram.png)")
+        self.assertEqual(_load_manifest("studio"), self.manifest)
+        alias = self.pack / "lessons" / "alias.md"
+        alias.symlink_to(self.path.name)
+        self.write(self.manifest | {"lessons": [self.lesson | {"file": "lessons/alias.md"}]})
+        with self.assertRaisesRegex(CoursepackImportError, "unsafe|linked"):
+            _load_manifest("studio")
+
     def test_missing_malformed_and_duplicate_documents(self):
         self.write()
         for raw, diagnostic in [("plain body", "front matter"), ("---\n{}", "front matter"),

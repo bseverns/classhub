@@ -2,9 +2,10 @@
 
 from hub.models import Class, Material
 from hub.services.coursepack_import import (
-    COURSE_SLUG_RE, _normalize_submission_extensions, _normalize_support_image_paths,
+    _normalize_submission_extensions, _normalize_support_image_paths,
     _title_from_filename, courses_dir,
 )
+from hub.services.coursepack_paths import course_path
 from hub.services.coursepack_protection import replacement_impact
 from hub.services.coursepack_validation import read_lesson_front_matter, validate_coursepack
 
@@ -13,11 +14,8 @@ def preview_coursepack(*, course_slug, class_code, class_name, create_class, rep
     plan = dict(modules_to_create=[], modules_to_remove=0, materials_to_remove=0,
                 student_work_at_risk={}, shared_classrooms=0, blocking=[], warnings=[])
     course_slug = course_slug.strip()
-    if not COURSE_SLUG_RE.fullmatch(course_slug):
-        plan["blocking"].append("Invalid course slug.")
-        return plan
-    root = courses_dir() / course_slug
     try:
+        root = course_path(courses_dir(), course_slug)
         manifest, warnings = validate_coursepack(root, course_slug)
     except ValueError as exc:
         plan["blocking"].append(str(exc))

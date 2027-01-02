@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import date
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
 import yaml
 
+from .coursepack_paths import rooted_path
 from .syllabus_ingest_contracts import COURSE_SLUG_RE, IMAGE_EXTENSIONS, UI_LEVEL_VALUES
 
 
@@ -56,11 +57,11 @@ def _number(row, key, ref, lo=1, hi=2147483647):
 
 
 def _file(root, rel, ref):
-    path = Path(rel)
-    if path.is_absolute() or PureWindowsPath(rel).drive or ".." in path.parts or "\\" in rel:
-        raise ValueError(f"{ref}: unsafe relative path {rel!r}")
-    candidate = (root / path).resolve()
-    if not candidate.is_relative_to(root) or not candidate.is_file():
+    try:
+        candidate = rooted_path(root, rel)
+    except ValueError as exc:
+        raise ValueError(f"{ref}: {exc}") from exc
+    if not candidate.is_file():
         raise ValueError(f"{ref}: missing or unsafe file {rel!r}")
     return candidate
 
@@ -196,13 +197,9 @@ def _validate_body_links(*, body: str, lesson_path: Path, course_dir: Path, erro
         parsed = urlsplit(target)
         if parsed.scheme:
             continue
-        target_path = Path(target)
-        if target_path.is_absolute():
-            errors.append(f"{lesson_path}: markdown link target must be relative: '{target}'")
-            continue
-        resolved = (lesson_path.parent / target_path).resolve()
+        rel = lesson_path.parent.relative_to(course_dir) / target
         try:
-            resolved.relative_to(course_dir.resolve())
+            resolved = rooted_path(course_dir, str(rel), markdown_link=True)
         except ValueError:
             errors.append(f"{lesson_path}: markdown link escapes course directory: '{target}'")
             continue
@@ -211,7 +208,7 @@ def _validate_body_links(*, body: str, lesson_path: Path, course_dir: Path, erro
 
 
 def read_lesson_front_matter(root, rel):
-    path = _file(root.resolve(), rel, "lesson file")
+    path = _file(root, rel, "lesson file")
     raw = path.read_text(encoding="utf-8")
     parts = raw.split("---", 2)
     if len(parts) != 3 or parts[0] or not parts[1].startswith("\n") or not parts[1].endswith("\n") or not parts[2].startswith("\n"):

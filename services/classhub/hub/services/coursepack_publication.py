@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .syllabus_ingest_contracts import COURSE_SLUG_RE
+from .coursepack_paths import course_path
 
 
 @contextmanager
@@ -43,12 +43,8 @@ def _tree(path):
 def check_publication(candidate, root, slug, overwrite):
     from .coursepack_validation import validate_coursepack
 
-    if not COURSE_SLUG_RE.fullmatch(slug):
-        raise ValueError("Invalid course slug.")
+    destination = course_path(root, slug)
     manifest, _warnings = validate_coursepack(candidate, slug)
-    destination = root / slug
-    if destination.is_symlink():
-        raise ValueError("Cannot publish over a course symlink.")
     if destination.exists():
         if not overwrite:
             raise ValueError(f"Course '{slug}' already exists. Enable overwrite to reuse identical content.")
