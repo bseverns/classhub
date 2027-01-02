@@ -6,7 +6,8 @@ from django.http import FileResponse, HttpResponse
 from django.shortcuts import redirect
 
 from ..http.headers import apply_download_safety, apply_no_store, safe_attachment_filename
-from ..models import Material, Submission
+from ..models import Submission
+from ..services.student_uploads import peer_gallery_submissions
 from ..services.org_access import staff_can_view_submissions
 
 
@@ -34,13 +35,7 @@ def submission_download(request, submission_id: int):
         if getattr(request, "student", None) is None:
             return redirect("/")
         can_download_own = submission.student_id == request.student.id
-        can_download_shared_gallery = (
-            submission.material.type == Material.TYPE_GALLERY
-            and bool(submission.is_published)
-            and bool(submission.is_gallery_shared)
-            and request.student.classroom_id == submission.material.module.classroom_id
-        )
-        if not can_download_own and not can_download_shared_gallery:
+        if not can_download_own and not peer_gallery_submissions(request.student.classroom_id).filter(pk=submission.pk).exists():
             return HttpResponse("Forbidden", status=403)
 
     raw_filename = submission.original_filename or Path(submission.file.name).name or "submission"

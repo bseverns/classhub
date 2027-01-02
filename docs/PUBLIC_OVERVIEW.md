@@ -37,9 +37,11 @@ If this page is useful, you should be able to answer: who this is for, what it d
 - Makerspaces, after-school labs, and classroom pilots.
 - Teams that prefer straightforward operations over platform sprawl.
 
+For a college or multi-site program, start with the [capability matrix](FEATURE_MATURITY.md) and [deployment profiles and pilot proposal](PILOT_PLAYBOOK.md). A class return code supports continuity in that classroom; it is not a campus login. Classroom feedback, portfolios, and certificates do not by themselves establish a registrar integration.
+
 ## What makes it different
 - Privacy-first defaults (minimal student identity and clear retention controls).
-- Plain-language trust controls in-product (`/trust`, `/student/my-data`) for rename/export/delete without filing a ticket.
+- Students can rename and export their work through the classroom interface. At `/student/my-data`, deletion either runs directly or sends a request to the teacher, depending on the site’s policy.
 - Class-by-class data retention settings.
 - Calm student join model (no student email/password in the current release).
 - Student home starts with a clear weekly launch path (`This week` + `Course links` + `Account`).

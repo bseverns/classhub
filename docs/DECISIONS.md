@@ -135,6 +135,27 @@ Historical implementation logs and superseded decisions are archived by month in
 - [Test gap triage policy](#test-gap-triage-policy)
 - [Performance triage policy](#performance-triage-policy)
 
+## Institutional architecture proposals (not approved)
+
+Paths starting `hub/` below are relative to `services/classhub/`. These two options are for review, not active decisions, implementation commitments or prerequisites for the [bounded higher-ed pilot](PILOT_PLAYBOOK.md#higher-ed-studio-pilot-proposed). Keep the current defaults until a named decision owner records approval and acceptance evidence.
+
+### Proposal: retain the exact class lesson a teacher revised
+
+Today `hub/views/teacher_parts/content_lesson_overrides.py` overwrites `ClassLessonOverride.raw_markdown` on save and deletes the override on reset. Audit metadata identifies the action, not the prior text. A Git coursepack revision identifies the shared source, not what that class saw after an edit.
+
+- **Options:** keep Git plus one mutable class override (least work; sufficient for a workshop); commit each classroom edit upstream (mixes local adaptations with shared curriculum); or, if teachers need class-local comparison and recovery, keep a snapshot per explicit save/reset. Prefer the last option only for that demonstrated need.
+- **Proposed behavior:** record class, lesson, source version, editor, timestamp and exact content together with the current update; treat a reset as a return to an identified source version. Reject a stale save rather than silently discarding another teacher’s edit. Restore creates a new current revision; it does not rewrite the old one. Existing rows can supply a first known snapshot, not historical versions.
+- **Safety and rollback:** same class-management authorization for history and restore; never put lesson bodies in shared audit logs. Agree on expiry/deletion of snapshots with the records owner. Before enabling, demonstrate two-editor conflict, cross-class denial, restore and reset using synthetic lessons. Disable revision writes/UI and retain the current override read path; dispose of snapshots only under the agreed schedule.
+- **Different question: learner drafts.** `hub/services/student_uploads.py` creates separate `Submission` rows; `remix_of` credits derivative work, not replacement of a draft. Keep separate uploads for this pilot. If a reviewed attempt must be reproducible, evaluate an explicit same-author/material predecessor and feedback pinned to the submitted attempt. Do not infer predecessors from filenames or timestamps, inherit sharing, or silently exempt older attempts from deletion.
+
+### Proposal: separate campus identity from classroom identity
+
+Keep `StudentIdentity` class-bound. For an institution that actually requires cross-class continuity, evaluate a separate, optional organization-scoped campus subject with explicit links to individual class identities. An identity provider authenticates a person; it does not enroll them, confer a staff role or authorize a combined portfolio.
+
+- **Alternatives:** retain the current return-code model and learner-held portfolio ZIP (recommended pilot baseline); make one global campus account mandatory (excludes community participants and joins contexts unnecessarily); or add the scoped link. Do not match existing records by display name, email or device.
+- **Safety:** verify issuer/subject and organization, independent admission to each class, and control of an existing identity before attaching its work. Fail closed on conflicting links; require reviewed repair and audit metadata, not raw claims. Keep ordinary rosters pseudonymous. Have the institution decide support, consent/notice, offboarding and retention before collecting a mapping.
+- **Reversibility:** test unlink, revoked admission, shared-device logout and issuer outage with synthetic accounts. Turning linking off must end linked sessions without merging, deleting or exposing another class’s work. Preserve permitted class-local return access; never use fallback to bypass a withdrawal. No auto-backfill. See the [identity plan](IDENTITY_SSO_EXPANSION_PLAN.md) for what is actually implemented.
+
 ## Archive Index
 
 - [decisions/archive/2026-02.md](decisions/archive/2026-02.md)
@@ -4609,3 +4630,9 @@ Execution ownership and gates:
   the code, migrations, modes, and operational scripts that CI approved.
 - Common ZIP extractors do not consistently restore Unix executable bits, so
   testing their output can fail before the packaged operational scripts run.
+
+## Coursepack publication: immutable shared slugs
+
+Lesson URLs identify a course slug, not a class or registry version. Imports validate the candidate before changing class rows. Writers serialize on the shared POSIX courses directory and rename a complete staged pack into place; identical content may be reused explicitly. A class replacement also locks and checks learner work before deleting layout rows.
+
+A database commit and filesystem rename are not one crash-atomic operation. A failed import normally removes only its own new files. After process death, stop writers, back up the database and volumes, and inspect `.stage-*` directories, published slugs and `lesson_assets/coursepack/` files with `import-` filenames. Remove abandoned stages only while writers are stopped. Verify database references and expected bytes before removing any published content or media; never delete shared files based on age alone. An interrupted commit may already have succeeded: inspect the class before retrying an additive import.

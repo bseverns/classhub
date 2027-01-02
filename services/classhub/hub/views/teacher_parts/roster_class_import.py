@@ -59,16 +59,12 @@ def _handle_class_import(request, classroom):
     source_upload = _class_content_import_upload(request)
     if source_upload is None:
         return None
-    try:
-        return import_content_upload_to_class(
-            source_upload=source_upload,
-            classroom=classroom,
-            replace=True,
-            **_class_content_import_options(request),
-        )
-    except CoursepackImportError as exc:
-        classroom.delete()
-        raise exc
+    return import_content_upload_to_class(
+        source_upload=source_upload,
+        classroom=classroom,
+        replace=True,
+        **_class_content_import_options(request),
+    )
 
 
 def _audit_class_create(request, classroom, data, import_result, created_module):
@@ -136,7 +132,7 @@ def teach_create_class(request):
         ):
             return redirect(_with_notice("/teach", error="Type OVERWRITE to confirm live course replacement."))
 
-        classroom = Class.objects.create(
+        classroom = Class(
             organization=staff_default_organization(request.user),
             name=data["name"],
             join_code=_next_unique_class_join_code(),
@@ -145,6 +141,8 @@ def teach_create_class(request):
         )
         try:
             import_res = _handle_class_import(request, classroom)
+            if import_res is None:
+                classroom.save(force_insert=True)
         except CoursepackImportError as exc:
             return redirect(_with_notice("/teach", error=f"Import failed: {exc}"))
 

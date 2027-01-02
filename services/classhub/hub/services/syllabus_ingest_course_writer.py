@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import re
-import shutil
-import uuid
+from .coursepack_publication import staging_root, publish_standalone
 from pathlib import Path
 
 from .syllabus_ingest_contracts import (
@@ -473,56 +472,40 @@ def _write_course(
     if not COURSE_SLUG_RE.fullmatch(safe_slug):
         raise SyllabusIngestError("Course slug can use lowercase letters, numbers, underscores, and dashes.")
     root_resolved = Path(root_dir).resolve()
-    root_resolved.mkdir(parents=True, exist_ok=True)
-    destination = _safe_child_path(
-        root_resolved,
-        safe_slug,
-        error_message="Resolved course path escapes configured courses root.",
-    )
-
-    if destination.exists():
-        if not overwrite:
-            raise SyllabusIngestError(f"Course '{slug}' already exists. Enable overwrite to replace it.")
-        shutil.rmtree(destination)
-
-    tmp_dir = _safe_child_path(
-        root_resolved,
-        f".tmp-{uuid.uuid4().hex}",
-        error_message="Temporary write path is unsafe.",
-    )
-    lessons_dir = _safe_child_path(
-        tmp_dir,
-        "lessons",
-        error_message="Temporary lessons path is unsafe.",
-    )
-    tmp_dir.mkdir(parents=True, exist_ok=False)
-    lessons_dir.mkdir(parents=True, exist_ok=False)
-    support_image_paths_by_session: dict[int, list[str]] = {}
-    if lesson_images:
-        valid_sessions = {int(row.get("session") or 0) for row in sessions if int(row.get("session") or 0) > 0}
-        lesson_support_dir = _safe_child_path(
+    with staging_root(root_resolved) as stage:
+        tmp_dir = stage / "candidate"
+        lessons_dir = _safe_child_path(
             tmp_dir,
-            "lesson_support_images",
-            error_message="Temporary support image path is unsafe.",
+            "lessons",
+            error_message="Temporary lessons path is unsafe.",
         )
-        lesson_support_dir.mkdir(parents=True, exist_ok=False)
-        for image in lesson_images:
-            if int(image.session) not in valid_sessions:
-                continue
-            output_filename = str(image.output_filename or "").strip()
-            if not output_filename:
-                continue
-            _safe_binary_extension(output_filename)
-            output_path = _safe_child_path(
-                lesson_support_dir,
-                output_filename,
-                error_message="Generated support image path is unsafe.",
+        tmp_dir.mkdir()
+        lessons_dir.mkdir(parents=True, exist_ok=False)
+        support_image_paths_by_session: dict[int, list[str]] = {}
+        if lesson_images:
+            valid_sessions = {int(row.get("session") or 0) for row in sessions if int(row.get("session") or 0) > 0}
+            lesson_support_dir = _safe_child_path(
+                tmp_dir,
+                "lesson_support_images",
+                error_message="Temporary support image path is unsafe.",
             )
-            output_path.write_bytes(image.raw)
-            rel_path = f"lesson_support_images/{output_filename}"
-            support_image_paths_by_session.setdefault(int(image.session), []).append(rel_path)
+            lesson_support_dir.mkdir(parents=True, exist_ok=False)
+            for image in lesson_images:
+                if int(image.session) not in valid_sessions:
+                    continue
+                output_filename = str(image.output_filename or "").strip()
+                if not output_filename:
+                    continue
+                _safe_binary_extension(output_filename)
+                output_path = _safe_child_path(
+                    lesson_support_dir,
+                    output_filename,
+                    error_message="Generated support image path is unsafe.",
+                )
+                output_path.write_bytes(image.raw)
+                rel_path = f"lesson_support_images/{output_filename}"
+                support_image_paths_by_session.setdefault(int(image.session), []).append(rel_path)
 
-    try:
         for session in sessions:
             session_num = int(session.get("session") or 0)
             payload = _build_lesson_payload(
@@ -554,12 +537,10 @@ def _write_course(
             program_profile,
         )
         (tmp_dir / "course.yaml").write_text(course_yaml, encoding="utf-8")
-        tmp_dir.replace(destination)
-    except Exception:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise
-
-    return destination
+        try:
+            return publish_standalone(tmp_dir, root_resolved, safe_slug, overwrite)
+        except ValueError as exc:
+            raise SyllabusIngestError(str(exc)) from exc
 
 
 __all__ = [

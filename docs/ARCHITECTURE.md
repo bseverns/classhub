@@ -1,299 +1,88 @@
 # Architecture
 
-This system is a small self-hosted LMS stack with a split web surface:
+Class Hub owns the classroom record. Homework Helper is a separate Django service: it consumes Class Hub identity and lesson scope, not a second roster. This map describes repository behavior at `311d24c`, not the configuration or health of a running installation. Source links are pinned to that revision.
 
-- `Class Hub` (main LMS)
-- `Homework Helper` (AI tutor under `/helper/*`)
-
-## Runtime topology (current)
-
-```mermaid
-flowchart TD
-  U[Students / Teachers / Admins] -->|HTTP/HTTPS| C[Caddy]
-  C -->|/helper/*| H[Homework Helper Django]
-  C -->|everything else| W[Class Hub Django]
-
-  W --> P[(Postgres)]
-  H --> P
-  W --> R[(Redis db0)]
-  H --> R[(Redis db1)]
-
-  W --> F[(Local upload volume<br/>/uploads)]
-  H --> L[LLM backend<br/>mock, local, or Thundercompute private remote]
-  HS[Jetson_B / Headscale<br/>control plane only]
-
-  HS -. coordinates deployed LMS and Thundercompute nodes when remote/private LLM is enabled .- H
-  HS -. control plane only .- L
-
-  M[(MinIO)] -. reserved / optional .- W
-```
-
-## End-to-end learner/helper path
-
-In the current remote-vGPU deployment, the browser only talks to the public LMS edge. The Thundercompute model host stays private and tailnet-only. Homework Helper is the only component that talks to that private endpoint.
-
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 18, "rankSpacing": 20, "defaultRenderer": "elk"}}}%%
-flowchart TB
-  S[Student browser] -->|HTTPS| E[Public LMS edge<br/>Caddy]
-  E -->|/, /student, lesson page| CH[Class Hub Django]
-  CH -->|embedded helper widget<br/>same site session| HH[Homework Helper Django]
-
-  subgraph PRIVATE["Private model path"]
-    direction TB
-    TS[Tailnet-only endpoint]
-    AP[Private auth proxy]
-    GPU[Thundercompute vGPU host<br/>model server on 127.0.0.1]
-    TS --> AP --> GPU
-  end
-
-  HS[Jetson_B / Headscale<br/>control plane only]
-
-  HH -->|HTTPS over tailnet| TS
-  HS -. coordinates LMS/Thundercompute nodes .- HH
-  HS -. does not carry request traffic .- GPU
-```
-
-Key points:
-
-- Browsers never connect to the Thundercompute vGPU host directly.
-- Homework Helper is the only component that talks to the model host.
-- The helper request still appears inside the LMS page, but the model hop happens server-to-server from Homework Helper.
-- Responses return along the same path; the reverse hop is omitted from the diagram to keep it readable in-flow.
-- Class Hub remains the policy and session boundary for the learner-visible experience.
-- The tailnet exists only for LLM traffic and related operator troubleshooting, not for normal browser traffic and not for general site routing.
-- For the current createMPLS deployment, Jetson_B runs the Headscale control plane for that private path.
-- If the remote model host is down, Class Hub pages still load; only helper responses degrade.
-
-## Trust boundaries (Map A)
-
-```mermaid
-flowchart TB
-  subgraph Z0["Internet and Browsers"]
-    S["Student browser"]
-    T["Teacher browser"]
-    A["Admin browser"]
-  end
-
-  subgraph Z1["Edge Proxy (Caddy)"]
-    C["Caddy: TLS, routing, request limits"]
-  end
-
-  subgraph Z2["Application Network"]
-    CH["ClassHub (Django)"]
-    HH["Homework Helper (Django)"]
-    R["Redis cache"]
-    PG["Postgres database"]
-    FS["File storage (/uploads)"]
-  end
-
-  subgraph Z3["Optional External Services"]
-    YT["YouTube-nocookie embeds"]
-    REM["Thundercompute vGPU node<br/>tailnet-only data plane"]
-    HS["Jetson_B / Headscale<br/>control plane only"]
-  end
-
-  S -->|HTTPS| C
-  T -->|HTTPS| C
-  A -->|HTTPS| C
-
-  C -->|/, /teach, downloads| CH
-  C -->|/helper/*| HH
-
-  CH <--> R
-  CH <--> PG
-  CH <--> FS
-
-  HH <--> R
-  HH -->|metadata event POST| CH
-
-  CH -.-> YT
-  HH -. optional helper-only model traffic .-> REM
-  HH -. optional control-plane enrollment only .-> HS
-```
-
-## What routes where
-
-- Caddy handles edge traffic.
-- `/helper/*` goes to Homework Helper.
-- All other paths go to Class Hub.
-
-This means helper outages are less likely to take down core LMS pages.
+## Runtime topology
 
 ```mermaid
 flowchart LR
-  S[Student session<br/>class code + display name] --> W[Class Hub]
-  T[Teacher/Admin Django auth session + OTP<br/>optional Google SSO] --> W
-  W -->|signed scope token| H[Homework Helper]
-  H -->|metadata-only event| W
+  Browser --> Edge[Caddy]
+  Edge -->|classroom and staff pages| CH[Class Hub]
+  Edge -->|/helper/chat| HH[Homework Helper]
+  CH --> PG[(Postgres)]
+  HH --> PG
+  CH --> R0[(Redis DB 0)]
+  HH --> R1[(Redis DB 1)]
+  CH --> FS[(Content and uploads)]
+  HH -->|access metadata| CH
+  HH -->|server-side inference| Model[Configured backend]
 ```
 
-For the remote private-model continuation of that flow, see [PRIVATE_LLM_BACKEND.md](PRIVATE_LLM_BACKEND.md).
+The lesson page supplies the widget and its signed scope; the **browser** posts to the same-site helper endpoint. Caddy serves edge health separately and blocks public internal routes. Local Ollama is a Compose profile, not an unconditional dependency. A [private model endpoint](PRIVATE_LLM_BACKEND.md) is an alternative, not evidence that a particular GPU or control plane is deployed. See [Edge rules](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/compose/Caddyfile.domain), [Compose wiring](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/compose/docker-compose.yml) and [operations](RUNBOOK.md).
 
-## Data boundaries
+## Domain ownership
 
-### Class Hub
+The [Class Hub route table](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/config/urls.py) maps the paths below to views; [core models](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/models.py) define their record relationships. Defaults are application defaults unless identified as operator-script defaults. Each entry names who can change the record and where that change takes effect.
 
-- Owns classroom, student, module/material, submission, and teacher portal flows.
-- Uses Postgres + Redis.
-- Stores uploads on local mounted storage (`/uploads`), not public media routes.
+### 1. Identity and authentication
 
-### Homework Helper
+Class Hub owns Django staff users, OTP devices and class-scoped `StudentIdentity` records. `/teach/login` uses staff authentication; teacher and admin OTP are required by default. SSO is configurable, not a student login. `/join` resolves display name plus class, then issues session state; an existing name alone is insufficient by default (matching signed device hint or return code). Ending a session is not deleting a roster identity. Keep bearer and cookie identity checks in [student middleware](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/middleware.py) and rejoin decisions in [student_join](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/student_join.py#L214); see [auth defaults](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/config/settings.py#L563).
 
-- Owns helper chat policy, prompt shaping, and model backends.
-- Uses Postgres + Redis for auth/session/rate-limit integration.
-- Uses a small local Ollama path by default for bounded smoke/day-1 validation; the serious remote path uses the Thundercompute vGPU private endpoint through the helper provider layer.
-- Private remote deployment stays control-plane-agnostic at runtime: the app uses `LLM_BASE_URL` and `LLM_API_KEY`, while operators may use Tailscale or Headscale to coordinate the private host-to-host path.
-- Owns the bounded remote-compute lease control for expensive private helper backends; the teacher/admin surface can request activation, but provider credentials and orchestration APIs remain server-side.
-- Runtime behavior is resolved through explicit contracts:
-  - scope/context envelope (`engine/context_envelope.py`)
-  - policy bundle (`engine/runtime_config.py`)
-  - execution config (`engine/execution_config.py`)
-  - provider abstraction (`tutor/llm/*`)
+### 2. Organizations and authorization
 
-## Why two Django services
+`OrganizationMembership` links a staff user to an organization; class assignments, custom roles, capability overrides and module grants refine access. Staff organization membership is required by default; scoped grants and policy-change approval are separately configurable and off by default. Active assignments are institution-managed DB state, not session claims. `/teach/rbac/simulate` and `manage.py simulate_rbac_access` should explain the same decision as a mutation. Use the [capability evaluator](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/org_access_capabilities_policy.py#L30), including its superuser and bootstrap cases, rather than role-name tests in templates. See [simulator command](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/management/commands/simulate_rbac_access.py) and [settings](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/config/settings.py#L347).
 
-1. Availability isolation: core classroom flows can remain usable when AI degrades.
-2. Security boundaries: helper policy/rate-limit logic is isolated from core LMS pages.
-3. Operational flexibility: helper can evolve independently (model/backend changes).
+### 3. Enrollment
 
-## Deployment model
+Teachers manage `Class.enrollment_mode`, the class lock, join code and `ClassInviteLink` expiry/seat limits. New classes are open and unlocked. `/invite/<token>` leads to `/join`: the [join transaction](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/student_join.py#L147) checks the lock for **all** joins, applies closed/invite-only policy to **new** identities and consumes a seat only for a new join. Invite usage stays with the class; disabling a link is not roster deletion. Keep seat accounting with the locked DB write; the [invite controls](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/teacher_parts/roster_invites_links.py) and landing page must not decide admission independently.
 
-- Production images bake service code and curriculum content from repo.
-- Gunicorn serves Django WSGI (ClassHub) and ASGI via Uvicorn workers (Homework Helper) in containers.
-- Local dev uses compose override + bind mounts for fast iteration.
-- Day-1 deploy/test defaults to a bundled CPU-local Ollama service with a small local smoke profile when the helper backend points at `http://ollama:11434`.
-- Private remote inference remains optional; remote helper validation is advisory by default so the core LMS stack can still deploy and smoke-test independently.
-- For createMPLS-style production use, the recommended serious path is a public LMS plus a private Thundercompute vGPU model endpoint coordinated by Jetson_B running Headscale.
+### 4. Curriculum authoring
 
-## Staff activation path for remote compute
+The curriculum author owns the source syllabus, lesson Markdown and `course.yaml`. `/teach/import-syllabus-source` requires class-creation capability and uses [syllabus ingest](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/syllabus_ingest.py) in a temporary directory: the [compile view](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/teacher_parts/content_syllabus_import.py#L95) returns a ZIP and records an audit event, **not** a live course. A teacher's [lesson edit](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/teacher_parts/content_lesson_overrides.py#L184) instead stores a `ClassLessonOverride` for one class/course/lesson; removing it restores the source view. Keep local adaptations out of the published pack.
 
-```mermaid
-flowchart LR
-  Staff["Teacher/Admin"]
-  LMS["ClassHub /teach/class/<id>"]
-  Helper["Homework Helper internal control"]
-  Ops["Server-side orchestration URL"]
-  Remote["Remote helper compute"]
+### 5. Coursepack publication
 
-  Staff --> LMS
-  LMS --> Helper
-  Helper --> Ops
-  Ops --> Remote
-```
+Registry or uploaded packs become runtime content only through import. `/teach/import-coursepack-registry` requires superuser and create-class access; the [web confirmation](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/teacher_parts/content_registry_import.py) is additional to service checks. `manage.py import_coursepack --dry-run` previews an installed pack. The [registry reader](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/coursepack_registry.py) checks origin, size and digest; [publication](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/coursepack_publication.py) validates staged content under a filesystem lock. Overwrite may reuse an identical tree; changed bytes need a new slug. [Class import](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/coursepack_import.py#L225) coordinates rename/rollback with DB writes for `Class`, `Module`, `Material` and support assets. Replacing classroom rows is a different operation: [replacement protection](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/coursepack_protection.py) counts submissions, responses and linked outcomes under lock. Keep both web and [CLI](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/management/commands/import_coursepack.py) on these services.
 
-This path is staff-only and server-side after the initial teacher/admin action. It is not a student/browser feature.
+### 6. Classroom delivery
 
-See:
+`/student` reads the enrolled class's modules/materials; `/course/<course>/<lesson>` reads the manifest, Markdown and applicable class override. Teachers control dates/force-lock via `/teach/lessons/release` (`LessonRelease`); absent a date or lock the lesson is open. [Release state](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/release_state.py) applies the effective date and staff bypass. The [lesson view](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/content.py#L124) determines what locked learners see; [student home](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/student_home.py) builds material access. Keep scheduling in the resolver, not separate date comparisons on handouts or upload forms. Delivery does not mutate authored source.
 
-- [DEVELOPMENT.md](DEVELOPMENT.md) for local workflow
-- [RUNBOOK.md](RUNBOOK.md) for operations
-- [EVIDENCE_REMOTE_COMPUTE.md](EVIDENCE_REMOTE_COMPUTE.md) for the measured lease/fallback evidence layer
-- `compose/docker-compose.yml` for source-of-truth wiring
+### 7. Submissions
 
-## ClassHub module graph (Map C)
+HTML `/material/<id>/upload` and JSON `/api/v1/student/material/<id>/upload` bind a `Submission` to the learner and material. The [upload service](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/student_uploads.py#L74) enforces allowed extensions, byte limits, class quota, content validation and scan policy; new uploads are not teacher-approved. Class Hub keeps metadata in Postgres and bytes in private storage until deletion/pruning. Downloads go through the [authorized view](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/student_downloads.py), not a public media URL. Both clients use the write service’s explicit consent check.
 
-```mermaid
-%%{init: {"themeVariables": {"fontSize": "11px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 22, "defaultRenderer": "elk"}}}%%
-flowchart TB
-  subgraph URL["URLs / Routing"]
-    U[config/urls.py<br/>route table]
-  end
+### 8. Feedback and assessment
 
-  subgraph MW["Middleware layer"]
-    M1[SecurityHeadersMiddleware]
-    M2[SiteModeMiddleware]
-    M3[TeacherOTPRequiredMiddleware]
-    M4[StudentSessionMiddleware]
-  end
+Checklist, reflection and rubric POSTs under `/material/<id>/` save a learner's `StudentMaterialResponse` for that material, not a teacher grade. The [response views](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/student_materials.py) check class, type and release, bound rubric ratings (default scale maximum four), and emit milestones on qualifying transitions. `/teach/material/<id>/submissions` uses [review rows](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/teacher_material_reviews.py) for staff review. [Peer-feedback starters](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/peer_feedback.py) are prompts, not stored assessments. Keep the learner response distinct from append-only outcome evidence and leave formatting to the review template.
 
-  subgraph V["Views"]
-    direction TB
-    V1[hub/views/student_join.py<br/>join + invite bridge + join/index]
-    V2[hub/views/student.py<br/>session/home + upload + my-data + exports]
-    V3[hub/views/student_materials.py<br/>checklist + reflection + rubric]
-    V4[hub/views/content.py<br/>course + lesson render]
-    V5[hub/views/teacher.py<br/>portal + roster + materials]
-    V6[hub/views/internal.py<br/>token-gated internal events]
-    V7[hub/views/media.py<br/>asset/video download + stream]
-    VALL{{ClassHub view layer}}
-  end
+### 9. Portfolios and galleries
 
-  subgraph D["Data layer"]
-    MD[hub/models.py]
-    DB[(Postgres)]
-    RC[(Redis/cache)]
-    FS[(MEDIA storage)]
-  end
+`/student/portfolio` is the learner's own work; `/student/gallery` is a class/module view of the same `Submission` rows, not a public portfolio store. Module galleries default on, submission publication and approval off. [Student publish](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/student_artifacts.py#L107) returns a republished item to pending; [teacher moderation](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/teacher_parts/roster_gallery.py#L51) cannot approve an unpublished item. Turning off a module hides its wall without deleting work. [Portfolio export](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/export_service.py) selects by owner and class, not gallery status. Peer listings and file access use the same moderated query; the portfolio distinguishes pending approval from publication.
 
-  subgraph H["Homework Helper service"]
-    direction TB
-    H1[tutor/views.py<br/>/helper/chat]
-    H2[tutor/views_chat_request.py<br/>request shaping]
-    H3[tutor/views_chat_deps.py<br/>dependency wiring]
-    H4[tutor/views_chat_runtime.py<br/>runtime wrappers]
-    H5[tutor/views_chat_helpers.py<br/>helper adapters]
-    H6[tutor/engine/service.py<br/>chat orchestration]
-    H7[tutor/engine/context_envelope.py<br/>scope contract]
-    H8[tutor/engine/runtime_config.py<br/>policy contract]
-    H9[tutor/engine/execution_config.py<br/>execution contract]
-    H10[tutor/policy.py]
-    H11[tutor/classhub_events.py]
-    H12[common/request_safety]
-    HALL{{Helper endpoint layer}}
-  end
+### 10. Outcomes and certification
 
-  subgraph B["Support layers (below)"]
-    direction TB
-    BSUP{{Support layer}}
+Class Hub aggregates append-only `StudentOutcomeEvent` rows by class, student and type: completed sessions, artifact submissions and milestones. These are recorded events, not proof of attendance or mastery. `/teach/class/<id>/certificate-eligibility` compares session and artifact counts (defaults **8 and 6**); milestones are reported, not a third threshold. Staff explicitly issue via `/teach/class/<id>/issue-certificate`. [Issuance](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/teacher_parts/roster_certificates.py) checks eligibility and creates or updates one [CertificateIssuance](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/models_assets_audit.py#L16) per student/class with the threshold snapshot and signed token. Keep [event rollups](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/teacher_dashboard_sections/outcomes_rollup.py) separate from [certificate rendering](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/certificates.py); see the shared eligibility rule below.
 
-    subgraph S["Services"]
-      SALL[hub/services/*<br/>content_links + upload_validation + filenames<br/>ip_privacy + audit + upload_scan + release_state]
-    end
+### 11. Retention and export
 
-    subgraph T["Templates"]
-      TP[templates/student_* + teach_* + includes/helper_widget]
-      TT[hub/templatetags/hub_extras.py]
-    end
-  end
+Authorized staff choose seven days (default), semester (180 days) or keep until student deletes for submissions and student events. [Retention policy](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/retention_policy.py) is consumed by [prune_submissions](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/management/commands/prune_submissions.py) (rows and stored files) and [prune_student_events](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/management/commands/prune_student_events.py) (optional CSV before deletion). A preset does not schedule a job. [Student delete-work](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/student.py#L240) either records a request or clears helper context and event history before deleting work; the identity remains. [Staff roster deletion](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/teacher_parts/roster_students_lifecycle.py#L130) also requires confirmation and removes the identity. Neither path is the scheduled prune. The [maintenance wrapper](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/scripts/retention_maintenance.sh) separately controls which passes run, helper reset export cleanup and orphan scanning; `--ignore-class-presets` on the prune commands deliberately selects a global cutoff. `/student/portfolio-export` makes a temporary ZIP; downloaded copies and operator backups have separate lifetimes. Keep the [lifespan dashboard](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/services/data_lifespan.py) descriptive; do not infer deletion from a displayed deadline.
 
-  U --> M1 --> M2 --> M3 --> M4 --> VALL
+### 12. Homework Helper
 
-  VALL --> V1
-  VALL --> V2
-  VALL --> V3
-  VALL --> V4
-  VALL --> V5
-  VALL --> V6
-  VALL --> V7
+`/helper/chat` consumes session identity, a lesson scope token and the learner's message. The [chat engine](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/homework_helper/tutor/engine/service.py) composes policy, rate/concurrency controls and backend calls; [execution defaults](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/homework_helper/tutor/engine/execution_config.py) select Ollama, conversation memory on, retrieval off. [Helper memory](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/homework_helper/tutor/engine/memory.py) owns expiring turns keyed by actor, scope and conversation, with actor/class clearing; the [Class Hub event receiver](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/hub/views/internal.py) records access metadata, not the turn store. `/teach/class/<id>/remote-helper-compute` delegates staff controls to [internal helper routes](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/homework_helper/config/urls.py); provider credentials and orchestration remain server-side. Keep provider choices in Helper, not the widget. See [remote compute evidence](EVIDENCE_REMOTE_COMPUTE.md) for the separate operational question.
 
-  VALL --> BSUP
-  BSUP --> SALL
-  BSUP -.-> TP
+### 13. Infrastructure
 
-  VALL ==> MD
-  MD ==> DB
-  VALL ==> RC
-  VALL ==> FS
+Operators own the [Compose stack](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/compose/docker-compose.yml): Caddy routes to two Django processes sharing Postgres for session/identity integration, with separate Redis logical DBs. Class Hub mounts mutable `/content` and `/uploads`; MinIO is a distinct service, not the default submission store. Optional telemetry routing defaults to core reads and split writes off ([DB settings](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/services/classhub/config/settings.py#L253)). Edge `/healthz` is not an upstream readiness check. Keep [backup/restore rehearsal](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/scripts/backup_restore_rehearsal.sh) separate from application retention; restore evidence, not container liveness, establishes recoverability. See [development](DEVELOPMENT.md) for local overrides.
 
-  TP -.-> TT
+### 14. Release engineering
 
-  H1 --> HALL
-  HALL --> H2
-  HALL --> H3
-  HALL --> H4
-  HALL --> H5
-  HALL --> H6
-  H6 --> H7
-  H6 --> H8
-  H6 --> H9
-  H6 --> H10
-  HALL --> H11
-  H2 --> H12
-  H11 -. token-gated internal POST .-> V6
-  H12 ==> RC
-```
+Release operators own versioned artifacts, not classroom rows. [make_release_zip.sh](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/scripts/make_release_zip.sh) builds from a clean exact Git revision; publication requires an annotated tag matching `VERSION`, while `--allow-untagged` is for CI. The [artifact verifier](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/scripts/release_artifact.py) checks the payload and detached manifest; supported upgrade origins come from [release policy](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/release/policy.json). [deploy_with_smoke.sh](https://github.com/bseverns/classhub/blob/311d24ccbb267599f7f4b3b84d087f34994402a9/scripts/deploy_with_smoke.sh) runs preflight, migration and smoke gates, defaults to strict core smoke and auto helper smoke, and tracks the last good ref. Rollback commands are conditional. Keep build verification distinct from deployment and recovery evidence; a verified ZIP does not mean a site was upgraded.
 
-Reading note: arrows indicate directional dependencies/flow between modules.
-Where a connection has special meaning, it is labeled directly on the edge
-(for example, `token-gated internal POST`).
+## Shared policy boundaries
+
+1. **Gallery visibility.** `student_uploads.peer_gallery_submissions` supplies the same classroom-scoped query for the wall, home page, peer downloads and peer remix sources. Peers see only opted-in, approved submissions on gallery materials in enabled modules. Disabling the module hides them without losing consent or approval. Owner and authorized staff access are separate.
+2. **Upload consent.** HTML and API adapters pass the multipart form to `process_material_upload_form`. One explicit affirmative value requests sharing; missing, false, unknown or repeated values do not. Even an affirmative upload awaits moderation.
+3. **Eligibility.** Dashboard, issuance eligibility rows and outcomes CSV use `outcomes_snapshot.certificate_eligible`. Both configured minimums must be met; reporting windows and issuance records remain separate.
+4. **Keep publication checks below adapters.** The teacher's typed confirmation and the management command's dry-run serve different audiences. Neither replaces locked replacement-impact checks. Maintain those checks in the existing import service rather than duplicating them in admin, CLI or templates.

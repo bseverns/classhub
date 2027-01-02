@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
+import hashlib
 import shutil
 import tempfile
 import uuid
@@ -14,10 +16,13 @@ import yaml
 from django.conf import settings
 from django.core.files import File
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import transaction
-from django.utils._os import safe_join
+from django.db import DatabaseError, transaction
 
 from hub.models import Class, LessonAsset, LessonAssetFolder, Material, Module, Organization
+from hub.services.coursepack_paths import course_path, rooted_path
+from hub.services.coursepack_publication import check_publication, publication_lock, staging_root
+from hub.services.coursepack_protection import locked_replacement_impact
+from hub.services.coursepack_validation import read_lesson_front_matter, validate_coursepack
 from hub.services.coursepack_registry import (
     CoursepackRegistryError,
     fetch_registry_artifact,
@@ -62,30 +67,19 @@ def _registry_download_filename() -> str:
 def _load_manifest(course_slug: str) -> dict:
     if not COURSE_SLUG_RE.fullmatch(str(course_slug or "")):
         raise CoursepackImportError("Course slug can use lowercase letters, numbers, underscores, and dashes.")
-    manifest_path = courses_dir() / course_slug / "course.yaml"
-    if not manifest_path.exists():
-        raise CoursepackImportError(f"Course manifest not found: {manifest_path}")
-    return yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
-
-
-def _read_front_matter(course_slug: str, rel_path: str) -> dict:
-    course_dir = (courses_dir() / course_slug).resolve()
     try:
-        joined = safe_join(str(course_dir), str(rel_path or ""))
-    except Exception:
-        return {}
-    lesson_path = Path(joined).resolve()
-    if not lesson_path.is_relative_to(course_dir):
-        return {}
-    if not lesson_path.exists():
-        return {}
-    raw = lesson_path.read_text(encoding="utf-8")
-    if not raw.startswith("---"):
-        return {}
-    parts = raw.split("---", 2)
-    if len(parts) < 3:
-        return {}
-    return yaml.safe_load(parts[1]) or {}
+        manifest, _ = validate_coursepack(course_path(courses_dir(), course_slug), course_slug)
+        return manifest
+    except ValueError as exc:
+        raise CoursepackImportError(str(exc)) from exc
+
+
+def _read_front_matter(course_dir: Path, rel_path: str) -> dict:
+    try:
+        fm, _ = read_lesson_front_matter(course_dir, rel_path)
+        return fm
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise CoursepackImportError(str(exc)) from exc
 
 
 def _normalize_submission_extensions(submission: dict, naming: str) -> list[str]:
@@ -123,19 +117,12 @@ def _normalize_support_image_paths(raw_value) -> list[str]:
     return output
 
 
-def _safe_course_file(course_slug: str, rel_path: str) -> Path | None:
-    course_dir = (courses_dir() / course_slug).resolve()
-    rel = str(rel_path or "").strip()
-    if not rel:
-        return None
+def _safe_course_file(course_dir: Path, rel_path: str) -> Path | None:
     try:
-        joined = safe_join(str(course_dir), rel)
-    except Exception:
+        candidate = rooted_path(course_dir, rel_path)
+    except ValueError:
         return None
-    candidate = Path(joined).resolve()
-    if not candidate.is_relative_to(course_dir):
-        return None
-    if not candidate.exists() or not candidate.is_file():
+    if not candidate.is_file():
         return None
     if candidate.suffix.lower() not in _SUPPORT_IMAGE_EXTENSIONS:
         return None
@@ -154,41 +141,33 @@ def _upsert_lesson_support_asset(
     course_slug: str,
     lesson_slug: str,
     source_path: Path,
-) -> LessonAsset:
+    rollback: ExitStack,
+) -> tuple[LessonAsset, bool]:
     original_name = source_path.name[:255]
-    existing = LessonAsset.objects.filter(
-        folder=folder,
-        course_slug=course_slug,
-        lesson_slug=lesson_slug,
-        original_filename=original_name,
-    ).first()
+    matches = LessonAsset.objects.filter(folder=folder, course_slug=course_slug,
+                                         lesson_slug=lesson_slug, original_filename=original_name)
     with source_path.open("rb") as stream:
-        payload = File(stream, name=source_path.name)
-        if existing:
-            existing.title = _title_from_filename(source_path.name)[:200]
-            existing.description = "Imported from syllabus source zip."
-            existing.is_active = True
-            existing.file.save(source_path.name, payload, save=False)
-            existing.save(
-                update_fields=[
-                    "title",
-                    "description",
-                    "is_active",
-                    "file",
-                    "updated_at",
-                ]
-            )
-            return existing
-        return LessonAsset.objects.create(
-            folder=folder,
-            course_slug=course_slug,
-            lesson_slug=lesson_slug,
-            title=_title_from_filename(source_path.name)[:200],
-            description="Imported from syllabus source zip.",
-            original_filename=original_name,
-            file=payload,
-            is_active=True,
-        )
+        digest = hashlib.file_digest(stream, "sha256").digest()
+        for asset in matches.filter(is_active=True):
+            with asset.file.open("rb") as stored:
+                if hashlib.file_digest(stored, "sha256").digest() == digest:
+                    return asset, False
+        stream.seek(0)
+        asset = LessonAsset(folder=folder, course_slug=course_slug, lesson_slug=lesson_slug,
+                            original_filename=original_name, title=_title_from_filename(original_name)[:200],
+                            description="Imported from syllabus source zip.")
+        # Unique import-owned names allow offline reconciliation after a process crash.
+        filename = f"import-{uuid.uuid4().hex}{source_path.suffix.lower()}"
+        field = asset.file.field
+        name = field.generate_filename(asset, filename)
+        if field.storage.exists(name):
+            raise CoursepackImportError("Import asset name collision; retry the import.")
+        rollback.callback(field.storage.delete, name)
+        asset.file.save(filename, File(stream), save=False)
+        if asset.file.name != name:
+            rollback.callback(field.storage.delete, asset.file.name)
+        asset.save()
+        return asset, True
 
 
 def _resolve_classroom(
@@ -232,18 +211,56 @@ def _resolve_classroom(
     return classroom
 
 
-@transaction.atomic
-def import_coursepack_to_class(
-    *,
-    course_slug: str,
-    class_code: str = "",
-    class_name: str = "",
-    create_class: bool = False,
-    replace: bool = False,
-    organization: Organization | None = None,
-) -> CoursepackImportResult:
-    course_slug = str(course_slug or "").strip()
-    manifest = _load_manifest(course_slug)
+def import_coursepack_to_class(*, course_slug: str, **class_options) -> CoursepackImportResult:
+    return _publish_to_class(course_slug.strip(), None, False, class_options)
+
+
+def _publish_to_class(slug, candidate, overwrite, class_options):
+    root = courses_dir()
+    try:
+        with publication_lock(root), ExitStack() as rollback:
+            if candidate is None:
+                manifest = _load_manifest(slug)
+                destination = course_path(root, slug)
+            else:
+                manifest, destination = check_publication(candidate, root, slug, overwrite)
+            if not transaction.get_autocommit() and not transaction.get_connection().in_atomic_block:
+                raise CoursepackImportError("Course publication requires autocommit.")
+            commit_probe = None
+            try:
+                with transaction.atomic(durable=True):
+                    # Disarm rollback before any later on_commit hook can fail.
+                    transaction.on_commit(rollback.pop_all)
+                    new_classroom = class_options.pop("new_classroom", None)
+                    if new_classroom is not None:
+                        new_classroom.save(force_insert=True)
+                    result, last_module = _import_class_rows(course_slug=slug, course_dir=candidate or destination,
+                                                manifest=manifest, rollback=rollback, **class_options)
+                    if candidate is not None and not destination.exists():
+                        candidate.rename(destination)
+                        rollback.callback(shutil.rmtree, destination)
+                    commit_probe = last_module.pk
+            except BaseException:
+                if commit_probe is not None:
+                    # COMMIT may have succeeded even if its acknowledgement was lost.
+                    try:
+                        committed = Module.objects.filter(pk=commit_probe).exists()
+                    except DatabaseError:
+                        committed = True  # Keep possible orphans until the DB is available.
+                    if committed:
+                        rollback.pop_all()
+                raise
+            rollback.pop_all()
+            return result
+    except (DatabaseError, OSError, ValueError) as exc:
+        raise CoursepackImportError(str(exc)) from exc
+
+
+def _import_class_rows(
+    *, course_slug, course_dir, manifest, rollback,
+    class_code: str = "", class_name: str = "", create_class: bool = False,
+    replace: bool = False, organization: Organization | None = None,
+) -> tuple[CoursepackImportResult, Module]:
     lessons = manifest.get("lessons") or []
     if not lessons:
         raise CoursepackImportError("Manifest has no lessons.")
@@ -257,6 +274,12 @@ def import_coursepack_to_class(
     )
 
     if replace:
+        impact = locked_replacement_impact(classroom)
+        if impact["submissions"] or impact["responses"] or impact["linked_outcomes"]:
+            raise CoursepackImportError(
+                "Replacement blocked: {submissions} submissions, {responses} responses (including feedback), "
+                "and {linked_outcomes} linked outcomes. Import into a new class or append without replace.".format(**impact)
+            )
         classroom.modules.all().delete()
 
     created_modules = 0
@@ -289,7 +312,7 @@ def import_coursepack_to_class(
         )
         created_materials += 1
 
-        fm = _read_front_matter(course_slug, rel_path)
+        fm = _read_front_matter(course_dir, rel_path)
         makes = (fm.get("makes") or "").strip()
         submission = fm.get("submission") or {}
         naming = (submission.get("naming") or "").strip()
@@ -368,16 +391,17 @@ def import_coursepack_to_class(
 
         support_order_index = 10
         for rel_image_path in support_image_paths:
-            source_path = _safe_course_file(course_slug, rel_image_path)
+            source_path = _safe_course_file(course_dir, rel_image_path)
             if source_path is None:
                 continue
-            asset = _upsert_lesson_support_asset(
+            asset, created = _upsert_lesson_support_asset(
+                rollback=rollback,
                 folder=support_folder,
                 course_slug=course_slug,
                 lesson_slug=lesson_slug,
                 source_path=source_path,
             )
-            created_assets += 1
+            created_assets += int(created)
             Material.objects.create(
                 module=mod,
                 title=f"Support image: {asset.title}",
@@ -392,11 +416,11 @@ def import_coursepack_to_class(
         course_slug=course_slug,
         course_title=(manifest.get("title") or course_slug).strip(),
         classroom=classroom,
-        course_dir=courses_dir() / course_slug,
+        course_dir=course_path(courses_dir(), course_slug),
         created_modules=created_modules,
         created_materials=created_materials,
         created_assets=created_assets,
-    )
+    ), mod
 
 
 def _zip_member_path(raw_name: str) -> PurePosixPath | None:
@@ -428,7 +452,12 @@ def _load_manifest_from_zip(archive: zipfile.ZipFile, manifest_root: PurePosixPa
         raw = archive.read(manifest_name)
     except KeyError as exc:
         raise CoursepackImportError("Coursepack ZIP manifest could not be read.") from exc
-    manifest = yaml.safe_load(raw.decode("utf-8")) or {}
+    try:
+        manifest = yaml.safe_load(raw.decode("utf-8"))
+    except (UnicodeError, yaml.YAMLError) as exc:
+        raise CoursepackImportError(f"Invalid course.yaml: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise CoursepackImportError("course.yaml must be a mapping.")
     slug = str(manifest.get("slug") or "").strip()
     if not slug:
         raise CoursepackImportError("course.yaml must include a slug.")
@@ -439,7 +468,7 @@ def _load_manifest_from_zip(archive: zipfile.ZipFile, manifest_root: PurePosixPa
     return manifest
 
 
-def _safe_extract_coursepack_zip(*, source_bytes: bytes, overwrite_content: bool) -> tuple[str, Path, int]:
+def _safe_extract_coursepack_zip(*, source_bytes: bytes, stage: Path) -> tuple[str, Path, int]:
     if not source_bytes:
         raise CoursepackImportError("Uploaded coursepack ZIP is empty.")
 
@@ -455,54 +484,31 @@ def _safe_extract_coursepack_zip(*, source_bytes: bytes, overwrite_content: bool
             manifest_root = _find_manifest_root(infos)
             manifest = _load_manifest_from_zip(archive, manifest_root)
             course_slug = str(manifest.get("slug") or "").strip()
-            root = courses_dir().resolve()
-            root.mkdir(parents=True, exist_ok=True)
-            try:
-                destination = Path(safe_join(str(root), course_slug)).resolve()
-            except Exception as exc:
-                raise CoursepackImportError("Course slug resolves outside the configured content root.") from exc
-            if not destination.is_relative_to(root):
-                raise CoursepackImportError("Course slug resolves outside the configured content root.")
-            if destination.exists() and not overwrite_content:
-                raise CoursepackImportError(f"Course '{course_slug}' already exists. Enable overwrite to replace it.")
-
-            tmp_dir = Path(safe_join(str(root), f".tmp-import-{uuid.uuid4().hex}")).resolve()
-            if not tmp_dir.is_relative_to(root):
-                raise CoursepackImportError("Temporary import path is unsafe.")
-            tmp_dir.mkdir(parents=True, exist_ok=False)
+            tmp_dir = stage / "candidate"
+            tmp_dir.mkdir()
             extracted_files = 0
-            try:
-                for info in infos:
-                    path = _zip_member_path(info.filename)
-                    if path is None:
-                        continue
-                    try:
-                        rel_path = path.relative_to(manifest_root)
-                    except ValueError:
-                        continue
-                    if rel_path.name == "":
-                        continue
-                    try:
-                        target = Path(safe_join(str(tmp_dir), str(rel_path))).resolve()
-                    except Exception as exc:
-                        raise CoursepackImportError("Coursepack ZIP contains an unsafe file path.") from exc
-                    if not target.is_relative_to(tmp_dir):
-                        raise CoursepackImportError("Coursepack ZIP contains an unsafe file path.")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with archive.open(info, "r") as source:
-                        target.write_bytes(source.read())
-                    extracted_files += 1
-
-                if destination.exists():
-                    shutil.rmtree(destination)
-                tmp_dir.replace(destination)
-            except Exception:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-                raise
+            for info in infos:
+                path = _zip_member_path(info.filename)
+                if path is None:
+                    continue
+                try:
+                    rel_path = path.relative_to(manifest_root)
+                except ValueError:
+                    continue
+                if rel_path.name == "":
+                    continue
+                try:
+                    target = rooted_path(tmp_dir, str(rel_path))
+                except ValueError as exc:
+                    raise CoursepackImportError("Coursepack ZIP contains an unsafe file path.") from exc
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(info, "r") as source, target.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+                extracted_files += 1
     except zipfile.BadZipFile as exc:
         raise CoursepackImportError("Invalid coursepack ZIP.") from exc
 
-    return course_slug, destination, extracted_files
+    return course_slug, tmp_dir, extracted_files
 
 
 def _zip_contains_coursepack_manifest(source_bytes: bytes) -> bool:
@@ -514,10 +520,10 @@ def _zip_contains_coursepack_manifest(source_bytes: bytes) -> bool:
         return False
 
 
-@transaction.atomic
 def import_coursepack_zip(
     *,
     source_upload,
+    expected_slug: str | None = None,
     class_code: str = "",
     class_name: str = "",
     create_class: bool = True,
@@ -528,23 +534,25 @@ def import_coursepack_zip(
     source_name = str(getattr(source_upload, "name", "") or "").strip()
     if not source_name.lower().endswith(".zip"):
         raise CoursepackImportError("Upload a .zip coursepack.")
-    course_slug, course_dir, extracted_files = _safe_extract_coursepack_zip(
-        source_bytes=source_upload.read(),
-        overwrite_content=overwrite_content,
-    )
-    result = import_coursepack_to_class(
-        course_slug=course_slug,
-        class_code=class_code,
-        class_name=class_name,
-        create_class=create_class,
-        replace=replace,
-        organization=organization,
-    )
+    options = dict(class_code=class_code, class_name=class_name, create_class=create_class,
+                   replace=replace, organization=organization)
+    return _import_zip_bytes(source_name, source_upload.read(), overwrite_content, options, expected_slug)
+
+
+def _import_zip_bytes(source_name, source_bytes, overwrite_content, options, expected_slug=None):
+    try:
+        with staging_root(courses_dir()) as stage:
+            course_slug, candidate, extracted_files = _safe_extract_coursepack_zip(source_bytes=source_bytes, stage=stage)
+            if expected_slug is not None and course_slug != expected_slug:
+                raise CoursepackImportError("Artifact course slug does not match the selected registry entry.")
+            result = _publish_to_class(course_slug, candidate, overwrite_content, options)
+    except OSError as exc:
+        raise CoursepackImportError(str(exc)) from exc
     return CoursepackImportResult(
         course_slug=result.course_slug,
         course_title=result.course_title,
         classroom=result.classroom,
-        course_dir=course_dir,
+        course_dir=result.course_dir,
         created_modules=result.created_modules,
         created_materials=result.created_materials,
         created_assets=result.created_assets,
@@ -555,7 +563,6 @@ def import_coursepack_zip(
     )
 
 
-@transaction.atomic
 def import_coursepack_registry(
     *,
     index_location: str,
@@ -595,6 +602,7 @@ def import_coursepack_registry(
             content_type="application/zip",
         )
         result = import_coursepack_zip(
+            expected_slug=entry["slug"],
             source_upload=source_upload,
             class_code=class_code,
             class_name=class_name,
@@ -634,11 +642,14 @@ def import_coursepack_registry(
     )
 
 
-@transaction.atomic
 def import_content_upload_to_class(
     *,
     source_upload,
-    classroom: Class,
+    classroom: Class | None = None,
+    class_code: str = "",
+    class_name: str = "",
+    create_class: bool = False,
+    organization: Organization | None = None,
     course_slug: str = "",
     course_title: str = "",
     default_ui_level: str = "secondary",
@@ -652,58 +663,30 @@ def import_content_upload_to_class(
     if source_suffix not in {".zip", ".md", ".docx"}:
         raise CoursepackImportError("Upload a .zip, .docx, or .md source file.")
 
+    if classroom is not None:
+        class_code, organization = classroom.join_code, classroom.organization
+    options = dict(class_code=class_code, class_name=class_name, create_class=create_class,
+                   organization=organization, replace=replace)
+    if classroom is not None and classroom.pk is None:
+        options["new_classroom"] = classroom
     if source_suffix == ".zip" and _zip_contains_coursepack_manifest(source_bytes):
-        course_slug, course_dir, extracted_files = _safe_extract_coursepack_zip(
-            source_bytes=source_bytes,
-            overwrite_content=overwrite_content,
-        )
-        result = import_coursepack_to_class(
-            course_slug=course_slug,
-            class_code=classroom.join_code,
-            create_class=False,
-            replace=replace,
-            organization=classroom.organization,
-        )
-        return CoursepackImportResult(
-            course_slug=result.course_slug,
-            course_title=result.course_title,
-            classroom=result.classroom,
-            course_dir=course_dir,
-            created_modules=result.created_modules,
-            created_materials=result.created_materials,
-            created_assets=result.created_assets,
-            extracted_files=extracted_files,
-            source_kind="coursepack_zip",
-            source_files=(source_name,),
-            source_metadata={"upload_name": source_name},
-        )
+        return _import_zip_bytes(source_name, source_bytes, overwrite_content, options)
 
     try:
-        syllabus_result = ingest_uploaded_syllabus(
-            source_name=source_name,
-            source_bytes=source_bytes,
-            course_slug=course_slug,
-            course_title=course_title,
-            default_ui_level=default_ui_level,
-            session_parse_mode=session_parse_mode,
-            overwrite=overwrite_content,
-            courses_root=courses_dir(),
-        )
-    except SyllabusIngestError as exc:
+        with staging_root(courses_dir()) as stage:
+            syllabus_result = ingest_uploaded_syllabus(
+                source_name=source_name, source_bytes=source_bytes, course_slug=course_slug,
+                course_title=course_title, default_ui_level=default_ui_level,
+                session_parse_mode=session_parse_mode, courses_root=stage,
+            )
+            result = _publish_to_class(syllabus_result.course_slug, syllabus_result.course_dir, overwrite_content, options)
+    except (SyllabusIngestError, OSError) as exc:
         raise CoursepackImportError(str(exc)) from exc
-
-    result = import_coursepack_to_class(
-        course_slug=syllabus_result.course_slug,
-        class_code=classroom.join_code,
-        create_class=False,
-        replace=replace,
-        organization=classroom.organization,
-    )
     return CoursepackImportResult(
         course_slug=result.course_slug,
         course_title=result.course_title,
         classroom=result.classroom,
-        course_dir=syllabus_result.course_dir,
+        course_dir=result.course_dir,
         created_modules=result.created_modules,
         created_materials=result.created_materials,
         created_assets=result.created_assets,

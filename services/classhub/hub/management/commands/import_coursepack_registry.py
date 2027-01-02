@@ -65,7 +65,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--overwrite-content",
             action="store_true",
-            help="Replace existing extracted course content under CONTENT_ROOT/courses/<slug>.",
+            help="Reuse an existing course directory only when all content matches.",
         )
         parser.add_argument(
             "--organization-id",

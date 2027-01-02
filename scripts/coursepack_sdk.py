@@ -73,7 +73,7 @@ def _validate_all() -> tuple[bool, dict[str, list[str]]]:
     if not COURSES_ROOT.exists():
         return False, {str(COURSES_ROOT): [f"{COURSES_ROOT}: courses root not found"]}
     results: dict[str, list[str]] = {}
-    for course_dir in sorted(path for path in COURSES_ROOT.iterdir() if path.is_dir()):
+    for course_dir in sorted(path for path in COURSES_ROOT.iterdir() if path.is_dir() and not path.name.startswith(".")):
         errors = validate_coursepack(course_dir)
         results[course_dir.name] = errors
     ok = all(not errs for errs in results.values())

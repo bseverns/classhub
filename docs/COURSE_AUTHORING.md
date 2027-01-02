@@ -73,6 +73,7 @@ Notes:
   and class dashboard rows).
 - DOCX works best if section titles are on their own line (e.g., “Materials”, “Agenda”).
 - The script prints a warning if no session headers are found.
+- Actual writes validate generated lessons. Relative Markdown links must resolve inside the generated pack; passing a teacher plan and overview does not copy adjacent source-repository assets. Bundle the referenced files into a complete coursepack, or revise the links before import. `--dry-run` prints generated text, not a validation result. `--force` permits identical content only.
 - It now writes `ui_level` and `program_profile` into `course.yaml`.
   - Resolution order is:
     1. explicit metadata (`UI Level`, `Program Profile`, `Learner Level`)

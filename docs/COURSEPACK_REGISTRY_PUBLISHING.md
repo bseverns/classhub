@@ -117,7 +117,7 @@ Notes:
 - The command reuses the existing safe ZIP extraction/import path after verification.
 - Remote indexes are rejected unless their host is listed in `CLASSHUB_COURSEPACK_REGISTRY_ALLOWED_HOSTS`.
 - Absolute local indexes must use `file://...`; plain local paths are treated as relative to the ClassHub process working directory.
-- Use `--overwrite-content` if the extracted course already exists under `CONTENT_ROOT/courses/<slug>`.
+- `--overwrite-content` permits reuse only for byte-identical published content. For a changed registry artifact, publish under a new course slug; a new registry version alone does not isolate lesson URLs.
 - Use `--replace` if the class already has module/material layout that should be rebuilt from the imported coursepack.
 
 Remote fetch controls:

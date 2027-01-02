@@ -84,7 +84,7 @@
                   <td>{{ sub.material.title }}</td>
                   <th scope="row">{{ sub.original_filename }}</th>
                   <td class="muted">{{ sub.station_label|default:"—" }}</td>
-                  <td class="muted">{% if sub.is_published %}{% trans "Published" %}{% else %}{% trans "Teacher-only" %}{% endif %}</td>
+                  <td class="muted">{% if sub.is_published and not sub.material.module.gallery_enabled %}{% trans "Gallery disabled" %}{% elif sub.is_published and sub.is_gallery_shared %}{% trans "Published" %}{% elif sub.is_published %}{% trans "Pending approval" %}{% else %}{% trans "Teacher-only" %}{% endif %}</td>
                   <td class="muted">{{ artifact_statuses|get_item:sub.id|default:status_available }}</td>
                   <td><a href="/submission/{{ sub.id }}/download">{% trans "Download" %}</a></td>
                   <td><a href="/material/{{ sub.material.id }}/upload?remix_of={{ sub.id }}">{% trans "Remix" %}</a></td>

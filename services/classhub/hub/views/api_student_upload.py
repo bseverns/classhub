@@ -115,12 +115,6 @@ def _upload_locked_response(request, *, material: Material):
     )
 
 
-def _share_with_class_requested(request, *, material: Material) -> bool:
-    if material.type != Material.TYPE_GALLERY:
-        return False
-    return str(request.POST.get("share_with_class", "")).strip().lower() in {"1", "true", "yes", "on"}
-
-
 def _upload_result_response(*, material: Material, upload_result):
     if upload_result.redirect_url:
         return _json_no_store_response(
@@ -187,7 +181,6 @@ def api_student_material_upload(request, material_id: int):
 
         allowed_exts = parse_extensions(material.accepted_extensions) or [".sb3"]
         max_bytes = int(material.max_upload_mb) * 1024 * 1024
-        share_with_class = _share_with_class_requested(request, material=material)
         remix_source = resolve_remix_source_submission(
             request=request,
             material=material,
@@ -203,7 +196,6 @@ def api_student_material_upload(request, material_id: int):
             scan_uploaded_file_fn=scan_uploaded_file,
             emit_student_event_fn=_emit_student_event,
             logger=logger,
-            share_with_class=share_with_class,
             remix_of_submission=remix_source,
         )
         return _upload_result_response(material=material, upload_result=upload_result)

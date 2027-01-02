@@ -53,6 +53,13 @@ def resolve_upload_release_state(request, *, material: Material) -> dict:
     return release_state
 
 
+def peer_gallery_submissions(classroom_id):
+    return Submission.objects.filter(
+        material__module__classroom_id=classroom_id, material__module__gallery_enabled=True,
+        material__type=Material.TYPE_GALLERY, is_published=True, is_gallery_shared=True,
+    )
+
+
 def resolve_remix_source_submission(*, request, material: Material, remix_of_submission_id) -> Submission | None:
     try:
         submission_id = int(remix_of_submission_id or 0)
@@ -60,8 +67,9 @@ def resolve_remix_source_submission(*, request, material: Material, remix_of_sub
         submission_id = 0
     if submission_id <= 0:
         return None
+    allowed = Submission.objects.filter(student=request.student) | peer_gallery_submissions(request.classroom.id)
     return (
-        Submission.objects.select_related("student", "material__module")
+        allowed.select_related("student", "material__module")
         .filter(
             id=submission_id,
             material=material,
@@ -82,7 +90,6 @@ def process_material_upload_form(
     scan_uploaded_file_fn,
     emit_student_event_fn,
     logger,
-    share_with_class: bool = False,
     remix_of_submission: Submission | None = None,
 ) -> UploadAttemptResult:
     uploaded_file = form.cleaned_data["file"]
@@ -181,7 +188,9 @@ def process_material_upload_form(
             scan_status=scan_result.status,
         )
 
-    publish_requested = bool(share_with_class and material.type == Material.TYPE_GALLERY)
+    consent = request.POST.getlist("share_with_class")
+    publish_requested = (material.type == Material.TYPE_GALLERY and len(consent) == 1
+                         and consent[0].strip().lower() in {"1", "true", "yes", "on"})
     module_gallery_enabled = bool(getattr(material.module, "gallery_enabled", True))
     student_published = bool(publish_requested and module_gallery_enabled)
 

@@ -16,6 +16,7 @@ except ModuleNotFoundError:
     yaml = None
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services" / "classhub"))
 COURSES_ROOT = Path("services/classhub/content/courses")
 COURSE_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 LESSON_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -420,12 +421,19 @@ def validate_coursepack(course_dir: Path) -> list[str]:
                 f"(expected one of: {', '.join(sorted(VALID_PROGRAM_PROFILES))})"
             )
 
+    if not errors:
+        # Keep authoring lint stricter, but never approve a pack the importer rejects.
+        from hub.services.coursepack_validation import validate_coursepack as validate_import
+        try:
+            validate_import(course_dir, course_slug)
+        except ValueError as exc:
+            errors.append(str(exc))
     return errors
 
 
 def _find_course_dirs(*, course_slug: str | None, validate_all: bool) -> list[Path]:
     if validate_all:
-        return sorted(p for p in COURSES_ROOT.iterdir() if p.is_dir())
+        return sorted(p for p in COURSES_ROOT.iterdir() if p.is_dir() and not p.name.startswith("."))
     if course_slug:
         return [COURSES_ROOT / course_slug]
 

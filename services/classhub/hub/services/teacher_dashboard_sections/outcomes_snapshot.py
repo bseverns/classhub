@@ -7,6 +7,10 @@ from .outcomes_rollup import build_outcome_rollup
 from .shared import int_setting
 
 
+def certificate_eligible(sessions, artifacts, min_sessions, min_artifacts) -> bool:
+    return sessions >= min_sessions and artifacts >= min_artifacts
+
+
 def build_certificate_eligibility_rows(
     *,
     classroom,
@@ -42,10 +46,8 @@ def build_certificate_eligibility_rows(
         session_count = int(sessions_by_student.get(student_id, 0))
         artifact_count = int(artifacts_by_student.get(student_id, 0))
         milestone_count = int(milestones_by_student.get(student_id, 0))
-        certificate_eligible = (
-            session_count >= certificate_min_sessions and artifact_count >= certificate_min_artifacts
-        )
-        if certificate_eligible:
+        eligible = certificate_eligible(session_count, artifact_count, certificate_min_sessions, certificate_min_artifacts)
+        if eligible:
             eligible_students += 1
         rows.append(
             {
@@ -54,7 +56,7 @@ def build_certificate_eligibility_rows(
                 "session_count": session_count,
                 "artifact_count": artifact_count,
                 "milestone_count": milestone_count,
-                "certificate_eligible": certificate_eligible,
+                "certificate_eligible": eligible,
             }
         )
     return {
@@ -88,7 +90,7 @@ def build_outcome_snapshot(*, classroom, students: list[StudentIdentity]) -> dic
         sessions = sessions_by_student.get(sid, 0)
         artifacts = artifacts_by_student.get(sid, 0)
         milestones = milestones_by_student.get(sid, 0)
-        eligible = sessions >= certificate_min_sessions and artifacts >= certificate_min_artifacts
+        eligible = certificate_eligible(sessions, artifacts, certificate_min_sessions, certificate_min_artifacts)
         if eligible:
             eligible_students += 1
         if sessions or artifacts or milestones:

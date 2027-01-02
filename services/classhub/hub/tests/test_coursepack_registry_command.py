@@ -151,6 +151,17 @@ lessons:
             self.assertEqual(event.metadata["import_channel"], "management_command")
             self.assertEqual(event.metadata["source_metadata"]["registry_version"], "20260608T210000Z")
 
+    def test_registry_artifact_must_match_selected_slug(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            wrong = self._coursepack_zip(slug="other", title="Other")
+            with patch.object(self, "_coursepack_zip", return_value=wrong):
+                index = self._write_registry_index(root=root, slug="selected", title="Selected", version="1")
+            with override_settings(CONTENT_ROOT=root / "content"), self.assertRaisesRegex(CommandError, "slug"):
+                call_command("import_coursepack_registry", index=index.as_uri(), course_slug="selected", create_class=True)
+            self.assertFalse(Class.objects.exists())
+            self.assertFalse((root / "content/courses/other").exists())
+
     def test_command_errors_when_registry_entry_is_missing(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

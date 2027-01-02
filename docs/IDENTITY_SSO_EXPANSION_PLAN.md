@@ -9,10 +9,20 @@ This plan outlines how to add:
 
 while keeping pseudonymous student identity as the default public posture.
 
-Current live posture remains unchanged:
+Default posture (an optional Google staff path also exists):
 
 - students: class code + display name (+ return code/device-hint rejoin),
 - teachers/admins: Django auth + OTP.
+
+## What can be enabled today?
+
+| Path | State and evidence |
+| --- | --- |
+| Staff, Google Workspace | **Existing + configuration + integration.** `hub/views/teacher_parts/auth_sso.py` dispatches Google; `hub/services/teacher_sso_google.py` verifies the identity and resolves one active staff account by verified email (or matching username if no email matches). Register the callback with campus IT, configure the provider/domain and test OTP, access scope, revocation and fallback. A real campus tenant and its acceptance are **unknown** here. |
+| Staff, Microsoft Entra or custom OIDC | **Development + integration.** `services/classhub/config/identity_sso.py` parses these provider settings, but the start/callback dispatch returns “not active yet.” Entering credentials cannot complete login. No SAML adapter is evidenced by this flow. |
+| Students, any campus IdP | **Development + policy.** `hub/services/student_join.py` resolves a class-bound `StudentIdentity`; Phase S below is a design, not a deployable setting. There is no implicit link to another class, SIS record or Django staff user. |
+
+`hub/` paths here are under `services/classhub/`. The [proposed identity decision](DECISIONS.md#proposal-separate-campus-identity-from-classroom-identity) distinguishes authenticating a subject from authorizing a class link. For pseudonym-only pilots neither a directory feed nor campus login is required.
 
 ## Goals
 
@@ -43,7 +53,7 @@ Provider examples:
 - Microsoft Entra ID (OIDC)
 - Generic OIDC (district/partner IdPs)
 
-Data model seam:
+Earlier proposed data model seam (not shipped):
 
 - `ExternalIdentityLink` (staff + optional student use)
   - `provider_key` (google, microsoft, oidc_custom)
@@ -54,7 +64,7 @@ Data model seam:
   - `email` (nullable/minimized)
   - `email_verified`
   - `last_login_at`
-  - uniqueness on `(issuer, subject)`
+  - uniqueness on `(issuer, subject)` for a single subject, **not** one class membership per subject. For multi-class use, evaluate organization-scoped subjects with separate class links rather than duplicating a global subject or binding it to only one class.
 
 Implementation note:
 
@@ -146,7 +156,7 @@ T2 implementation update (March 10, 2026):
 
 The default remains class code + pseudonym.
 
-Student SSO is additive and opt-in per org/class deployment.
+Student SSO is proposed, not implemented. It would be additive and opt-in per org/class deployment.
 
 ### S0: Product and policy guardrails
 
@@ -161,7 +171,7 @@ Recommended first-time path:
 
 1. Student authenticates with school account (OIDC).
 2. Student still enters class code or valid invite token.
-3. System creates/fetches class-bound `StudentIdentity`.
+3. Create a new class-bound `StudentIdentity`, or require proof of control of the existing one (not a name match) before attaching any prior work.
 4. Student chooses or accepts pseudonym display name.
 5. System creates `ExternalIdentityLink` to that class-bound identity.
 
@@ -172,7 +182,7 @@ Security reason:
 ### S2: Returning flow
 
 - Student signs in with school account.
-- Resolve `ExternalIdentityLink` to class-bound `StudentIdentity`.
+- Resolve only the explicitly authorized class link to its `StudentIdentity`; require class selection when there is more than one authorized link.
 - Reuse existing student session model and permissions.
 
 ### S3: Pseudonym-preserving default posture
@@ -199,7 +209,7 @@ Avoid by default:
 ### S5: Abuse and edge-case handling
 
 - Shared device logout hardening remains required.
-- Prevent automatic cross-class linking unless policy says otherwise.
+- Require a separate authorized class link for each membership; never treat a successful login as admission.
 - Provide unlink/relink staff flow for transferred students.
 - Keep return-code/device-hint rejoin path available as fallback where needed.
 
@@ -237,7 +247,7 @@ Student school-login costs:
 
 ## Recommended Sequence
 
-1. Implement teacher SSO first (Google + Microsoft via OIDC seam).
+1. Validate the implemented Google teacher path with the institution; develop Microsoft/custom callbacks only for a confirmed requirement.
 2. Run one release cycle with fallback and outage drills.
 3. Pilot optional student school-login in one org with explicit consent/policy.
 4. Keep pseudonym-first display semantics as a hard default.

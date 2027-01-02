@@ -167,8 +167,8 @@ lessons:
             )
             archive.writestr(
                 f"{slug}/lessons/01-first-build.md",
-                """---
-course: admin_zip_course
+                f"""---
+course: {slug}
 session: 1
 slug: s01-first-build
 title: "First Build"
@@ -184,8 +184,8 @@ submission:
             )
             archive.writestr(
                 f"{slug}/lessons/02-second-build.md",
-                """---
-course: admin_zip_course
+                f"""---
+course: {slug}
 session: 2
 slug: s02-second-build
 title: "Second Build"

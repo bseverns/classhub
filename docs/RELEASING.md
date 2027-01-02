@@ -162,7 +162,7 @@ Use this as the standard release appendix/checklist.
   - `/student/my-data` export/delete controls exist for student data control.
 
 ### Content and XSS safety
-- Markdown rendering is sanitized (Bleach allowlist) before display.
+- Markdown rendering is sanitized (nh3 allowlist) before display.
 - Images are optional and gated by config; external hosts may be allowlisted.
 - Lesson metadata parse failures return generic user-facing errors; detailed exceptions stay server-side.
 
