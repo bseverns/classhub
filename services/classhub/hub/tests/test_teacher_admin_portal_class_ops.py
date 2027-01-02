@@ -3,6 +3,13 @@ from ._teacher_admin_portal_base import TeacherPortalBaseTests
 
 
 class TeacherPortalClassOpsTests(TeacherPortalBaseTests):
+    def test_certificate_thresholds_require_both_counts(self):
+        from hub.services.teacher_dashboard_sections.outcomes_snapshot import certificate_eligible
+
+        self.assertTrue(certificate_eligible(8, 6, 8, 6))
+        self.assertFalse(certificate_eligible(7, 7, 8, 6))
+        self.assertFalse(certificate_eligible(9, 5, 8, 6))
+
     def test_teach_lessons_requires_staff(self):
         resp = self.client.get("/teach/lessons")
         self.assertEqual(resp.status_code, 302)

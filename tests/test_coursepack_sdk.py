@@ -11,6 +11,14 @@ SDK_PATH = REPO_ROOT / "scripts" / "coursepack_sdk.py"
 
 
 class CoursepackSdkTests(unittest.TestCase):
+    def test_interrupted_publication_stage_is_not_an_sdk_course(self):
+        from tempfile import TemporaryDirectory
+        with patch.object(sys, "path", [str(SDK_PATH.parent), *sys.path]):
+            validate_all = runpy.run_path(str(SDK_PATH))["_validate_all"]
+        with TemporaryDirectory() as root, patch.dict(validate_all.__globals__, COURSES_ROOT=Path(root)):
+            (Path(root) / ".stage-abandoned" / "candidate").mkdir(parents=True)
+            self.assertEqual(validate_all(), (True, {}))
+
     def test_validate_all_does_not_import_django(self):
         real_import = builtins.__import__
 

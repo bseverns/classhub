@@ -14,10 +14,15 @@ from __future__ import annotations
 
 import argparse
 import re
+import sys
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services" / "classhub"))
+from hub.services.coursepack_publication import publish_standalone, staging_root
+from hub.services.syllabus_ingest_contracts import COURSE_SLUG_RE
 
 COURSES_ROOT = Path("services/classhub/content/courses")
 
@@ -834,33 +839,36 @@ def _write_course(
     needs: list[str],
     ui_level: str,
     program_profile: str,
+    *, overwrite: bool = False,
 ) -> Path:
     _validate_final_lesson_slugs(sessions)
-    course_dir = COURSES_ROOT / slug
-    lessons_dir = course_dir / "lessons"
-    course_dir.mkdir(parents=True, exist_ok=True)
-    lessons_dir.mkdir(parents=True, exist_ok=True)
+    if not COURSE_SLUG_RE.fullmatch(slug):
+        raise ValueError("Invalid course slug.")
+    with staging_root(COURSES_ROOT) as stage:
+        course_dir = stage / slug
+        lessons_dir = course_dir / "lessons"
+        lessons_dir.mkdir(parents=True, exist_ok=True)
 
-    for session in sessions:
-        payload = _build_lesson_payload(slug, session, duration)
-        (lessons_dir / payload["filename"]).write_text(
-            payload["front_matter"] + payload["body"],
-            encoding="utf-8",
+        for session in sessions:
+            payload = _build_lesson_payload(slug, session, duration)
+            (lessons_dir / payload["filename"]).write_text(
+                payload["front_matter"] + payload["body"],
+                encoding="utf-8",
+            )
+
+        course_yaml = _render_course_yaml(
+            slug,
+            title,
+            sessions,
+            duration,
+            grade_band,
+            age_band,
+            needs,
+            ui_level,
+            program_profile,
         )
-
-    course_yaml = _render_course_yaml(
-        slug,
-        title,
-        sessions,
-        duration,
-        grade_band,
-        age_band,
-        needs,
-        ui_level,
-        program_profile,
-    )
-    (course_dir / "course.yaml").write_text(course_yaml, encoding="utf-8")
-    return course_dir
+        (course_dir / "course.yaml").write_text(course_yaml, encoding="utf-8")
+        return publish_standalone(course_dir, COURSES_ROOT, slug, overwrite)
 
 
 def main() -> int:
@@ -944,7 +952,7 @@ def main() -> int:
 
     course_dir = COURSES_ROOT / args.slug
     if course_dir.exists() and any(course_dir.iterdir()) and not args.force:
-        raise SystemExit(f"Course folder already exists: {course_dir} (use --force to overwrite)")
+        raise SystemExit(f"Course folder already exists: {course_dir} (use --force only to reuse identical content)")
 
     if args.dry_run:
         print("[dry-run] course.yaml:")
@@ -977,10 +985,14 @@ def main() -> int:
         needs,
         ui_level,
         program_profile,
+        overwrite=args.force,
     )
     print(f"Created course at {course_dir}")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc

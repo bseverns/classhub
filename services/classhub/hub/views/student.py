@@ -314,7 +314,6 @@ def _material_upload_post_state(
     error = ""
     remix_source = None
     if form.is_valid():
-        share_with_class = bool(request.POST.get("share_with_class")) if material.type == Material.TYPE_GALLERY else False
         remix_source = resolve_remix_source_submission(
             request=request,
             material=material,
@@ -330,7 +329,6 @@ def _material_upload_post_state(
             scan_uploaded_file_fn=scan_uploaded_file,
             emit_student_event_fn=_emit_student_event,
             logger=logger,
-            share_with_class=share_with_class,
             remix_of_submission=remix_source,
         )
         return upload_result.redirect_url, upload_result.error, upload_result.response_status, remix_source

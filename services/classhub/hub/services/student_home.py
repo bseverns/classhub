@@ -9,6 +9,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from ..models import Class, LessonAsset, Material, Module, StudentIdentity, StudentMaterialResponse, Submission
+from .student_uploads import peer_gallery_submissions
 from .content_links import (
     build_asset_url,
     is_supported_image_filename,
@@ -198,14 +199,7 @@ def build_gallery_entries_map(
 
     limit = max(int(per_material_limit), 1)
     qs = (
-        Submission.objects.filter(
-            material_id__in=material_ids,
-            material__module__classroom=classroom,
-            material__type=Material.TYPE_GALLERY,
-            material__module__gallery_enabled=True,
-            is_published=True,
-            is_gallery_shared=True,
-        )
+        peer_gallery_submissions(classroom.id).filter(material_id__in=material_ids)
         .select_related("student")
         .only(
             "id",

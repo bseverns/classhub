@@ -1,3 +1,6 @@
+from django.db import transaction
+from django.test import TransactionTestCase
+
 from ._shared import *  # noqa: F401,F403
 
 
@@ -127,6 +130,20 @@ class StudentEventSubmissionTests(TestCase):
         self.assertRegex(resp.content.decode("utf-8"), r'<option\s+value="simple"\s+selected\b')
         self.assertContains(resp, "Need to remove your work?")
 
+    def test_gallery_upload_requires_unambiguous_opt_in(self):
+        self.material.type = Material.TYPE_GALLERY
+        self.material.save()
+        self._login_student()
+        for prefix, status in (("", 302), ("/api/v1/student", 200)):
+            for value, expected in ((None, False), ("false", False), (["0", "1"], False), ("on", True)):
+                with self.subTest(route=prefix, value=value):
+                    data = {"file": SimpleUploadedFile("project.sb3", _sample_sb3_bytes())}
+                    if value is not None:
+                        data["share_with_class"] = value
+                    response = self.client.post(f"{prefix}/material/{self.material.id}/upload", data)
+                    self.assertEqual(response.status_code, status)
+                    self.assertEqual(Submission.objects.latest("id").is_published, expected)
+
     def test_gallery_upload_can_opt_in_to_class_sharing(self):
         gallery = Material.objects.create(
             module=self.module,
@@ -150,6 +167,18 @@ class StudentEventSubmissionTests(TestCase):
         self.assertIsNotNone(saved)
         self.assertTrue(saved.is_published)
         self.assertFalse(saved.is_gallery_shared)
+        self.assertContains(self.client.get("/student/portfolio"), "Pending approval")
+        from hub.services.student_uploads import peer_gallery_submissions
+
+        peers = peer_gallery_submissions(self.classroom.id).filter(pk=saved.pk)
+        self.assertFalse(peers.exists())
+        saved.is_gallery_shared = True
+        saved.save(update_fields=["is_gallery_shared"])
+        self.assertTrue(peers.exists())
+        self.module.gallery_enabled = False
+        self.module.save(update_fields=["gallery_enabled"])
+        self.assertFalse(peers.exists())
+        self.assertContains(self.client.get("/student/portfolio"), "Gallery disabled")
 
     def test_student_home_shows_shared_gallery_entries_only(self):
         gallery = Material.objects.create(
@@ -899,7 +928,7 @@ class SubmissionDownloadHardeningTests(TestCase):
         self.assertEqual(resp.status_code, 403)
 
 
-class FileCleanupSignalTests(TestCase):
+class FileCleanupSignalTests(TransactionTestCase):
     def _build_submission(self):
         classroom = Class.objects.create(name="Cleanup Class", join_code="CLN12345")
         module = Module.objects.create(classroom=classroom, title="Session 1", order_index=0)
@@ -919,6 +948,46 @@ class FileCleanupSignalTests(TestCase):
             file=SimpleUploadedFile("project.sb3", b"dummy"),
         )
         return student, submission
+
+    def test_rolled_back_delete_and_replacement_preserve_original_file(self):
+        with tempfile.TemporaryDirectory() as root, override_settings(MEDIA_ROOT=root):
+            _, submission = self._build_submission()
+            pk = submission.pk
+            path = Path(submission.file.path)
+            for action in ("replace", "delete"):
+                with self.subTest(action=action):
+                    with transaction.atomic():
+                        if action == "replace":
+                            submission.file = SimpleUploadedFile("new.sb3", b"new")
+                            submission.save(update_fields=["file"])
+                        else:
+                            submission.delete()
+                        transaction.set_rollback(True)
+                    submission = Submission.objects.get(pk=pk)
+                    self.assertEqual(Path(submission.file.path), path)
+                    self.assertEqual(path.read_bytes(), b"dummy")
+
+    def test_shared_storage_key_survives_until_last_reference_commits(self):
+        with tempfile.TemporaryDirectory() as root, override_settings(MEDIA_ROOT=root):
+            _, submission = self._build_submission()
+            path = Path(submission.file.path)
+            with transaction.atomic():
+                key = submission.file.name
+                submission.delete()
+                video = LessonVideo.objects.create(course_slug="sample", lesson_slug="one", video_file=key)
+            self.assertEqual(path.read_bytes(), b"dummy")
+            with transaction.atomic():
+                video.delete()
+                self.assertTrue(path.exists())
+            self.assertFalse(path.exists())
+
+    def test_partial_save_does_not_remove_still_used_file(self):
+        with tempfile.TemporaryDirectory() as root, override_settings(MEDIA_ROOT=root):
+            _, submission = self._build_submission()
+            path = Path(submission.file.path)
+            submission.file = "ignored"
+            submission.save(update_fields=["note"])
+            self.assertEqual(path.read_bytes(), b"dummy")
 
     def test_submission_file_deleted_on_student_cascade_delete(self):
         with tempfile.TemporaryDirectory() as media_root:

@@ -28,6 +28,15 @@ cd /srv/lms/app/compose
 docker compose exec classhub_web python manage.py import_coursepack --course-slug swarm_aesthetics --create-class
 ```
 
+For an installed pack, preview the exact classroom and options before applying them:
+
+```bash
+docker compose exec classhub_web python manage.py import_coursepack \
+  --course-slug swarm_aesthetics --class-code CLASSCODE --replace --dry-run
+```
+
+Replace `CLASSCODE` with the target classroom's join code. The JSON lists proposed modules and materials, counts rows that replacement would remove, reports dependent student work, and counts classrooms referencing the slug (including the target). A blocking error gives a nonzero exit; warnings alone do not. The preview writes nothing and reserves nothing. Apply by removing `--dry-run`; the import checks again under lock. This flag previews an installed course, not a ZIP or registry download.
+
 ### Registry-backed imports
 
 If your operator workflow publishes reviewed coursepack artifacts to a static registry index, you can import directly from that index instead of from a checked-out local course folder:
@@ -43,7 +52,7 @@ docker compose exec classhub_web python manage.py import_coursepack_registry \
 
 Optional flags:
 - `--registry-version <tag>` to pin a specific registry entry version
-- `--overwrite-content` to replace existing extracted course files under `CONTENT_ROOT/courses/<slug>`
+- `--overwrite-content` to reuse byte-identical course content already under `CONTENT_ROOT/courses/<slug>`
 - `--replace` to rebuild the class's module/material layout from the imported artifact
 
 Static registry publishing layout and examples are documented in [COURSEPACK_REGISTRY_PUBLISHING.md](COURSEPACK_REGISTRY_PUBLISHING.md).
@@ -54,7 +63,7 @@ Superuser browser alternatives:
 
 ## 2. Pushing curriculum updates
 
-If you modify the markdown files or `course.yaml` manifest in `content/courses` safely update the existing classroom to reflect the latest module structure without losing student data:
+Course slugs are shared across classes. Publish changed files under a new slug rather than editing a published folder. To rebuild the module layout from an unchanged pack for an empty class:
 
 ```bash
 cd /srv/lms/app/compose
@@ -62,13 +71,13 @@ docker compose exec classhub_web python manage.py import_coursepack --course-slu
 ```
 
 **Boundary Note:**
-The `--replace` flag drops existing `Module` and `Material` layout records for the class and recreates them. It does **not** delete student file submissions (which are bound to the `Classroom` and `Student` identity directly). 
+`--replace` rebuilds modules and materials only when no submissions, responses (including feedback), or linked outcomes would be lost. Otherwise use a new class or append without replacement.
 
 **Failure Mode:**
 Running the command *without* `--replace` on an existing class is additive: you will end up with duplicate Sessions and Modules. 
 
 **Recovery:**
-Run the command again *with* `--replace` to flush the duplicates and restore a clean 1:1 mapping of the manifest.
+Rebuild duplicates only before learner work exists. Afterward, leave the original class intact.
 
 ## 3. Pairing a class with a teacher
 

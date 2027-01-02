@@ -103,12 +103,12 @@ class CoursepackZipImportForm(forms.Form):
     replace = forms.BooleanField(
         label="Replace existing modules/materials in target class",
         required=False,
-        help_text="Deletes current modules/materials for the target class before importing.",
+        help_text="Blocked if the class has submissions, responses, or linked outcomes.",
     )
     overwrite_content = forms.BooleanField(
-        label="Overwrite existing live course content folder",
+        label="Reuse identical published course content",
         required=False,
-        help_text="Required when CONTENT_ROOT already contains this course slug.",
+        help_text="Changed content requires a new course slug.",
     )
     confirm_overwrite_content = forms.CharField(
         label="Type OVERWRITE to confirm live course replacement",
@@ -332,13 +332,12 @@ class ClassAdmin(admin.ModelAdmin):
                     source_upload = form.cleaned_data["coursepack_zip"]
                     class_code = form.cleaned_data.get("class_code") or ""
                     class_name = form.cleaned_data.get("class_name") or ""
-                    target_classroom = None
-                    target_created = False
                     if source_upload and (class_code or class_name):
-                        target_classroom, target_created = self._resolve_admin_import_classroom(form)
                         result = import_content_upload_to_class(
                             source_upload=source_upload,
-                            classroom=target_classroom,
+                            class_code=class_code, class_name=class_name,
+                            create_class=bool(form.cleaned_data.get("create_class")),
+                            organization=form.cleaned_data.get("organization"),
                             course_slug=form.cleaned_data.get("course_slug") or "",
                             course_title=form.cleaned_data.get("course_title") or "",
                             default_ui_level=form.cleaned_data.get("default_ui_level") or "secondary",
@@ -369,8 +368,6 @@ class ClassAdmin(admin.ModelAdmin):
                             organization=form.cleaned_data.get("organization"),
                         )
                 except CoursepackImportError as exc:
-                    if target_classroom is not None and target_created:
-                        target_classroom.delete()
                     form.add_error(None, str(exc))
                 else:
                     log_audit_event(
@@ -426,34 +423,6 @@ class ClassAdmin(admin.ModelAdmin):
             "changelist_url": reverse("admin:hub_class_changelist"),
         }
         return TemplateResponse(request, "admin/hub/class/import_coursepack.html", context)
-
-    def _resolve_admin_import_classroom(self, form) -> tuple[Class, bool]:
-        class_code = str(form.cleaned_data.get("class_code") or "").strip().upper()
-        class_name = str(form.cleaned_data.get("class_name") or "").strip()
-        create_class = bool(form.cleaned_data.get("create_class"))
-        organization = form.cleaned_data.get("organization")
-
-        if class_code:
-            classroom = Class.objects.filter(join_code=class_code).first()
-            if not classroom:
-                raise CoursepackImportError("No class found for that code.")
-            created = False
-        elif class_name:
-            classroom = Class.objects.filter(name=class_name).first()
-            created = False
-            if not classroom and not create_class:
-                raise CoursepackImportError("No class found for that name. Enable create class to create it.")
-            if not classroom:
-                classroom = Class.objects.create(name=class_name, organization=organization)
-                created = True
-        else:
-            raise CoursepackImportError("Choose an existing class code or class name for this import.")
-
-        if organization and classroom.organization_id is None:
-            classroom.organization = organization
-            classroom.save(update_fields=["organization"])
-        return classroom, created
-
 
 @admin.register(ClassStaffAssignment)
 class ClassStaffAssignmentAdmin(admin.ModelAdmin):

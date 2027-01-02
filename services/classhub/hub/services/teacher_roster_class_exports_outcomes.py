@@ -7,6 +7,7 @@ from io import StringIO
 
 from ..models import CertificateIssuance, StudentIdentity
 from .teacher_dashboard_sections.outcomes import build_outcome_rollup as _outcome_rollup_impl
+from .teacher_dashboard_sections.outcomes_snapshot import certificate_eligible
 from .teacher_dashboard_sections.shared import int_setting as _int_setting_impl
 
 
@@ -61,9 +62,9 @@ def export_class_outcomes_csv(
             issued_by_student[int(row["student_id"])] = row["issued_at"].isoformat() if row.get("issued_at") else ""
     for student in students:
         sid = int(student.id)
-        if (
-            sessions_by_student.get(sid, 0) >= certificate_min_sessions
-            and artifacts_by_student.get(sid, 0) >= certificate_min_artifacts
+        if certificate_eligible(
+            sessions_by_student.get(sid, 0), artifacts_by_student.get(sid, 0),
+            certificate_min_sessions, certificate_min_artifacts,
         ):
             eligible_students += 1
 
@@ -114,7 +115,7 @@ def export_class_outcomes_csv(
         sid = int(student.id)
         sessions = sessions_by_student.get(sid, 0)
         artifacts = artifacts_by_student.get(sid, 0)
-        eligible = sessions >= certificate_min_sessions and artifacts >= certificate_min_artifacts
+        eligible = certificate_eligible(sessions, artifacts, certificate_min_sessions, certificate_min_artifacts)
         first_outcome, last_outcome = outcome_windows.get(sid, ("", ""))
         certificate_issued_at = issued_by_student.get(sid, "")
         writer.writerow(

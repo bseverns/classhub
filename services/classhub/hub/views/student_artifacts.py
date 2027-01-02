@@ -13,6 +13,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from ..http.headers import apply_no_store
 from ..models import Material, Module, Submission
+from ..services.student_uploads import peer_gallery_submissions
 from ..services.student_home import privacy_meta_context
 
 
@@ -219,12 +220,7 @@ def student_gallery_wall(request):
     gallery_disabled = bool(selected_module and not selected_module.gallery_enabled)
     if selected_module is not None and not gallery_disabled:
         gallery_items = list(
-            Submission.objects.filter(
-                material__module=selected_module,
-                material__type=Material.TYPE_GALLERY,
-                is_published=True,
-                is_gallery_shared=True,
-            )
+            peer_gallery_submissions(classroom.id).filter(material__module=selected_module)
             .select_related("student", "material", "remix_of", "remix_of__student")
             .order_by("-published_at", "-uploaded_at", "-id")
         )

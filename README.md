@@ -15,13 +15,13 @@ Use these four docs as the canonical entrypoints, each with one job:
 - `README.md` (this file): repository front door and quick operator/developer start.
 - [`docs/START_HERE.md`](docs/START_HERE.md): role-based docs router.
 - [`docs/PUBLIC_OVERVIEW.md`](docs/PUBLIC_OVERVIEW.md): external evaluator/funder overview.
-- [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md): what is live on `main` right now.
+- [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md): current implementation summary. For defaults and opt-in capabilities, use the [capability matrix](docs/FEATURE_MATURITY.md).
 
 ## What it is
 
 - Cohort-based learning container.
 - Organization-scoped access boundaries.
-- Invite-only enrollment with seat controls.
+- Class-code enrollment by default; instructors can restrict new joins or use seat-limited invitations.
 - Outcome tracking and export.
 - Certificate eligibility and issuance.
 
