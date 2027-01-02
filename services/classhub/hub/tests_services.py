@@ -540,6 +540,12 @@ class MarkdownContentServiceTests(SimpleTestCase):
         self.assertNotIn("<details", html.lower())
         self.assertNotIn("<summary", html.lower())
 
+    def test_render_markdown_limits_link_attributes_and_schemes(self):
+        html = render_markdown_to_safe_html(
+            '<a href="ftp://example.org/" title="Notes" lang="en">notes</a>'
+        )
+        self.assertInHTML('<a title="Notes">notes</a>', html)
+
     def test_render_markdown_to_safe_html_keeps_heading_anchor_ids(self):
         html = render_markdown_to_safe_html("# Intro Heading")
         self.assertIn('id="intro-heading"', html)

@@ -6,8 +6,8 @@ from pathlib import Path
 import re
 from urllib.parse import urlparse
 
-import bleach
 import markdown as md
+import nh3
 import yaml
 from django.conf import settings
 from django.utils._os import safe_join
@@ -304,12 +304,10 @@ def render_markdown_to_safe_html(markdown_text: str) -> str:
         # Relative path (same-origin once rendered).
         return True
 
-    def _img_attr_allowed(_tag: str, name: str, value: str) -> bool:
-        if name == "src":
-            return _img_src_allowed(value)
-        if name in {"alt", "title", "loading", "decoding"}:
-            return True
-        return False
+    def _filter_attr(tag: str, name: str, value: str) -> str | None:
+        if tag == "img" and name == "src" and not _img_src_allowed(value):
+            return None
+        return value
 
     html = md.markdown(
         markdown_text,
@@ -317,44 +315,31 @@ def render_markdown_to_safe_html(markdown_text: str) -> str:
         output_format="html5",
     )
 
-    allowed_tags = set(bleach.sanitizer.ALLOWED_TAGS).union(
-        {
-            "p",
-            "pre",
-            "code",
-            "h1",
-            "h2",
-            "h3",
-            "h4",
-            "hr",
-            "br",
-            "table",
-            "thead",
-            "tbody",
-            "tr",
-            "th",
-            "td",
-        }
-    )
-    if allow_images:
-        allowed_tags.add("img")
-
+    allowed_tags = {
+        "a", "abbr", "acronym", "b", "blockquote", "code", "em", "i", "li", "ol", "strong", "ul",
+        "p", "pre", "h1", "h2", "h3", "h4", "hr", "br", "table", "thead", "tbody", "tr", "th", "td",
+    }
     allowed_attrs = {
-        **bleach.sanitizer.ALLOWED_ATTRIBUTES,
-        "a": ["href", "title", "target", "rel"],
-        "code": ["class"],
-        "pre": ["class"],
-        "h1": ["id"],
-        "h2": ["id"],
-        "h3": ["id"],
-        "h4": ["id"],
+        "*": set(),  # Override nh3’s default global attributes.
+        "a": {"href", "title", "target", "rel"},
+        "abbr": {"title"},
+        "acronym": {"title"},
+        "code": {"class"},
+        "pre": {"class"},
+        "h1": {"id"},
+        "h2": {"id"},
+        "h3": {"id"},
+        "h4": {"id"},
     }
     if allow_images:
-        allowed_attrs["img"] = _img_attr_allowed
+        allowed_tags.add("img")
+        allowed_attrs["img"] = {"src", "alt", "title", "loading", "decoding"}
 
-    cleaned = bleach.clean(html, tags=list(allowed_tags), attributes=allowed_attrs, strip=True)
+    cleaned = nh3.clean(
+        html, tags=allowed_tags, attributes=allowed_attrs, attribute_filter=_filter_attr,
+        url_schemes={"http", "https", "mailto"}, link_rel=None,
+    )
     if allow_images:
-        # Bleach may leave <img> tags after stripping disallowed src attributes.
         # Remove any image tag that does not retain an allowed src.
         def _enforce_img_src(tag_match: re.Match) -> str:
             tag = tag_match.group(0)
